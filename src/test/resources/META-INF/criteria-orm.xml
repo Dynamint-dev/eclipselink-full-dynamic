@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<entity-mappings version="3.0"
+                 xmlns="http://www.eclipse.org/eclipselink/xsds/persistence/orm"
+                 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+
+    <persistence-unit-metadata>
+        <persistence-unit-defaults>
+            <access>VIRTUAL</access>
+        </persistence-unit-defaults>
+    </persistence-unit-metadata>
+
+    <package>model.criteria</package>
+
+    <entity class="Department">
+        <table name="CRIT_DEPT"/>
+        <attributes>
+            <id name="id" attribute-type="Integer">
+                <column name="DEPT_ID"/>
+                <generated-value strategy="IDENTITY"/>
+            </id>
+            <basic name="name" attribute-type="String">
+                <column name="NAME"/>
+            </basic>
+            <one-to-many name="employees" target-entity="Employee" mapped-by="department" attribute-type="java.util.List" fetch="LAZY"/>
+        </attributes>
+    </entity>
+
+    <entity class="Employee">
+        <table name="CRIT_EMP"/>
+        <attributes>
+            <id name="id" attribute-type="Integer">
+                <column name="EMP_ID"/>
+                <generated-value strategy="IDENTITY"/>
+            </id>
+            <basic name="name" attribute-type="String">
+                <column name="NAME"/>
+            </basic>
+            <basic name="gender" attribute-type="String">
+                <column name="GENDER"/>
+            </basic>
+            <basic name="salary" attribute-type="Double">
+                <column name="SALARY"/>
+            </basic>
+            <many-to-one name="department" target-entity="Department" fetch="LAZY">
+                <join-column name="DEPT_ID" referenced-column-name="DEPT_ID"/>
+            </many-to-one>
+        </attributes>
+    </entity>
+
+    <entity class="Project">
+        <table name="CRIT_PROJECT"/>
+        <attributes>
+            <id name="id" attribute-type="Integer">
+                <column name="PROJ_ID"/>
+                <generated-value strategy="IDENTITY"/>
+            </id>
+            <basic name="name" attribute-type="String">
+                <column name="NAME"/>
+            </basic>
+            <basic name="budget" attribute-type="Double">
+                <column name="BUDGET"/>
+            </basic>
+        </attributes>
+    </entity>
+
+</entity-mappings>
