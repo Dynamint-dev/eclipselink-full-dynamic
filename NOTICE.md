@@ -4,7 +4,7 @@
 
 * Project Name: **`eclipselink-full-dynamic`**
 * Initial Project Base: **EclipseLink (Eclipse Persistence Services)**
-* Base Version: **4.0.9**
+* Base Version: **5.0.2**
 * Upstream URL: https://www.eclipse.org/eclipselink/
 * SPDX-License-Identifier: **EPL-2.0 OR BSD-3-Clause**
 
@@ -22,7 +22,7 @@ Copyright (c) 2024, 2026 eclipselink-full-dynamic contributors. All rights reser
 
 ## Derivative Work and Modifications Disclosure
 
-This project is a derivative work / fork of EclipseLink 4.0.9.
+This project is a derivative work / fork of EclipseLink 5.0.2.
 Modifications have been applied to the following packages to enhance Dynamic JPA entities, hybrid static/dynamic relations, bytecode weaving, and runtime metadata resolution:
 
 * `org.eclipse.persistence.config`
@@ -33,6 +33,7 @@ Modifications have been applied to the following packages to enhance Dynamic JPA
 * `org.eclipse.persistence.internal.jpa`
 * `org.eclipse.persistence.internal.jpa.metadata`
 * `org.eclipse.persistence.internal.jpa.weaving`
+* `org.eclipse.persistence.internal.sessions`
 * `org.eclipse.persistence.jpa.dynamic`
 * `org.eclipse.persistence.mappings.converters`
 * `org.eclipse.persistence.tools.schemaframework`

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 1998, 2024 Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 1998, 2025 Oracle and/or its affiliates. All rights reserved.
  *
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License v. 2.0 which is available at
@@ -19,24 +19,24 @@
 package org.eclipse.persistence.dynamic;
 
 //static imports
-import static org.eclipse.persistence.internal.dynamic.DynamicPropertiesManager.PROPERTIES_MANAGER_FIELD;
 
-//javase imports
-import java.lang.reflect.Modifier;
-import java.util.ArrayList;
-import java.util.List;
-
-//EclipseLink imports
-import org.eclipse.persistence.dynamic.DynamicClassLoader.EnumInfo;
-import org.eclipse.persistence.exceptions.DynamicException;
-import org.eclipse.persistence.internal.dynamic.DynamicEntityImpl;
-import org.eclipse.persistence.internal.dynamic.DynamicPropertiesManager;
-import org.eclipse.persistence.internal.helper.Helper;
+import org.eclipse.persistence.asm.AnnotationVisitor;
 import org.eclipse.persistence.asm.ClassWriter;
 import org.eclipse.persistence.asm.EclipseLinkASMClassWriter;
+import org.eclipse.persistence.asm.FieldVisitor;
 import org.eclipse.persistence.asm.MethodVisitor;
 import org.eclipse.persistence.asm.Opcodes;
 import org.eclipse.persistence.asm.Type;
+import org.eclipse.persistence.dynamic.DynamicClassLoader.EnumInfo;
+import org.eclipse.persistence.internal.dynamic.DynamicEntityImpl;
+import org.eclipse.persistence.internal.dynamic.DynamicPropertiesManager;
+
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.eclipse.persistence.internal.dynamic.DynamicPropertiesManager.PROPERTIES_MANAGER_FIELD;
 
 //code added {eclipselink-full-dynamic patch}
 import org.eclipse.persistence.internal.descriptors.PersistenceObject;
@@ -55,7 +55,7 @@ import org.eclipse.persistence.internal.jpa.weaving.ClassWeaver;
  * Instances of this class and any subclasses are maintained within the
  * {@link DynamicClassLoader#getClassWriters()} and
  * {@link DynamicClassLoader#defaultWriter} for the life of the class loader so
- * it is important that no unnecessary state be maintained that may effect
+ * it is important that no unnecessary state be maintained that may affect
  * memory usage.
  *
  * @author dclarke, mnorman
@@ -112,11 +112,9 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
      * using the provided loader lazily.
      *
      * @see #getParentClass()
-     * @see DynamicException#illegalDynamicClassWriter(DynamicClassLoader,
-     *      String)
      */
     public DynamicClassWriter(String parentClassName) {
-        if (parentClassName == null || parentClassName.length() == 0) {
+        if (parentClassName == null || parentClassName.isEmpty()) {
             throw DynamicException.illegalParentClassName(parentClassName);
         }
         this.parentClassName = parentClassName;
@@ -171,7 +169,7 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
 //end code added {eclipselink-full-dynamic patch}
 
         // public class Foo extends DynamicEntityImpl {
-        cw.visit(Opcodes.ACC_PUBLIC + Opcodes.ACC_SUPER, classNameAsSlashes, null, parentClassNameAsSlashes, interfaces != null ? interfaces.toArray(new String[interfaces.size()]) : null);
+        cw.visit(Opcodes.ACC_PUBLIC + Opcodes.ACC_SUPER, classNameAsSlashes, null, parentClassNameAsSlashes, interfaces != null ? interfaces.toArray(new String[0]) : null);
 
         // public static DynamicPropertiesManager DPM = new
         // DynamicPropertiesManager();
@@ -275,7 +273,7 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
 
     protected byte[] createEnum(EnumInfo enumInfo) {
 
-        String[] enumValues = enumInfo.getLiteralLabels();
+        Map<String, String> enumValues = enumInfo.getEnumValues();
         String className = enumInfo.getClassName();
 
         String internalClassName = className.replace('.', '/');
@@ -284,8 +282,10 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
         cw.visit(Opcodes.ACC_PUBLIC + Opcodes.ACC_FINAL + Opcodes.ACC_SUPER + Opcodes.ACC_ENUM, internalClassName, null, "java/lang/Enum", null);
 
         // Add the individual enum values
-        for (String enumValue : enumValues) {
-            cw.visitField(Opcodes.ACC_PUBLIC + Opcodes.ACC_FINAL + Opcodes.ACC_STATIC + Opcodes.ACC_ENUM, enumValue, "L" + internalClassName + ";", null, null);
+        for (Map.Entry<String, String> enumValue : enumValues.entrySet()) {
+            FieldVisitor fv = cw.visitField(Opcodes.ACC_PUBLIC + Opcodes.ACC_FINAL + Opcodes.ACC_STATIC + Opcodes.ACC_ENUM, enumValue.getKey(), "L" + internalClassName + ";", null, null);
+            AnnotationVisitor av = fv.visitAnnotation("Ljakarta/xml/bind/annotation/XmlEnumValue;", true);
+            av.visit("value", enumValue.getValue());
         }
 
         // add the synthetic "$VALUES" field
@@ -310,20 +310,21 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
 
         // Add constructors
         // SignatureAttribute methodAttrs1 = new SignatureAttribute("()V");
-        mv = cw.visitMethod(Opcodes.ACC_PRIVATE, "<init>", "(Ljava/lang/String;I)V", null, null);
+        mv = cw.visitMethod(Opcodes.ACC_PRIVATE, INIT, "(Ljava/lang/String;I)V", null, null);
         mv.visitVarInsn(Opcodes.ALOAD, 0);
         mv.visitVarInsn(Opcodes.ALOAD, 1);
         mv.visitVarInsn(Opcodes.ILOAD, 2);
-        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Enum", "<init>", "(Ljava/lang/String;I)V", false);
+        mv.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Enum", INIT, "(Ljava/lang/String;I)V", false);
         mv.visitInsn(Opcodes.RETURN);
         mv.visitMaxs(3, 3);
 
         // Add enum constants
-        mv = cw.visitMethod(Opcodes.ACC_STATIC, "<clinit>", "()V", null, null);
+        mv = cw.visitMethod(Opcodes.ACC_STATIC, CLINIT, "()V", null, null);
 
         int lastCount = 0;
-        for (int i = 0; i < enumValues.length; i++) {
-            String enumValue = enumValues[i];
+        String[] enumLiterals = enumInfo.getLiteralLabels();
+        for (int i = 0; i < enumLiterals.length; i++) {
+            String enumValue = enumLiterals[i];
             mv.visitTypeInsn(Opcodes.NEW, internalClassName);
             mv.visitInsn(Opcodes.DUP);
             mv.visitLdcInsn(enumValue);
@@ -334,7 +335,7 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
             } else {
                 mv.visitIntInsn(Opcodes.SIPUSH, i);
             }
-            mv.visitMethodInsn(Opcodes.INVOKESPECIAL, internalClassName, "<init>", "(Ljava/lang/String;I)V", false);
+            mv.visitMethodInsn(Opcodes.INVOKESPECIAL, internalClassName, INIT, "(Ljava/lang/String;I)V", false);
             mv.visitFieldInsn(Opcodes.PUTSTATIC, internalClassName, enumValue, "L" + internalClassName + ";");
             lastCount = i;
         }
@@ -348,8 +349,8 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
         }
         mv.visitTypeInsn(Opcodes.ANEWARRAY, internalClassName);
 
-        for (int i = 0; i < enumValues.length; i++) {
-            String enumValue = enumValues[i];
+        for (int i = 0; i < enumLiterals.length; i++) {
+            String enumValue = enumLiterals[i];
             mv.visitInsn(Opcodes.DUP);
             if (i <= 5) {
                 mv.visitInsn(ICONST[i]);
@@ -371,7 +372,7 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
 
     /**
      * Verify that the provided class meets the requirements of the writer. In
-     * the case of {@link DynamicClassWriter} this will ensure that the class is
+     * the case of {@code DynamicClassWriter} this will ensure that the class is
      * a subclass of the {@link #parentClass}
      *
      */
@@ -381,7 +382,7 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
     }
 
     /**
-     * Interfaces the dynamic entity class implements. By default this is none
+     * Interfaces the dynamic entity class implements. By default, this is none
      * but in the case of SDO a concrete interface must be implemented.
      * Subclasses should override this as required.
      *
@@ -392,7 +393,7 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
     }
 
     /**
-     * Create a copy of this {@link DynamicClassWriter} but with a different
+     * Create a copy of this {@code DynamicClassWriter} but with a different
      * parent class.
      *
      * @see DynamicClassLoader#addClass(String, Class)
@@ -430,6 +431,6 @@ public class DynamicClassWriter implements EclipseLinkClassWriter {
     @Override
     public String toString() {
         String parentName = getParentClass() == null ? getParentClassName() : getParentClass().getName();
-        return Helper.getShortClassName(getClass()) + "(" + parentName + ")";
+        return getClass().getSimpleName() + "(" + parentName + ")";
     }
 }

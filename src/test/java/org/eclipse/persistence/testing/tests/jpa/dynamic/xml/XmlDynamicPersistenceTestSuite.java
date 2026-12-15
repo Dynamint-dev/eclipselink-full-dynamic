@@ -116,6 +116,11 @@ public class XmlDynamicPersistenceTestSuite {
 
         PersistenceProvider provider = new PersistenceProvider() {
             @Override
+            public EntityManagerFactory createEntityManagerFactory(jakarta.persistence.PersistenceConfiguration configuration) {
+                return null;
+            }
+
+            @Override
             public EntityManagerFactory createContainerEntityManagerFactory(PersistenceUnitInfo info, Map map) {
                 return null;
             }
