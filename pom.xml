@@ -5,7 +5,7 @@
 
     <groupId>org.eclipselink-full-dynamic</groupId>
     <artifactId>eclipselink-full-dynamic</artifactId>
-    <version>5.0.2</version>
+    <version>5.0.2.1</version>
     <packaging>jar</packaging>
     <name>eclipselink-full-dynamic</name>
     <description>Standalone EclipseLink Full Dynamic module with extracted Dynamic JPA test suite</description>

@@ -49,7 +49,7 @@ Standard JPA implementations typically require statically compiled `@Entity` cla
 
 ```
 eclipselink-full-dynamic/
-├── pom.xml                                  # Standalone Maven POM (org.eclipselink-full-dynamic:5.0.2)
+├── pom.xml                                  # Standalone Maven POM (org.eclipselink-full-dynamic:5.0.2.1)
 ├── src/
 │   ├── main/java/org/eclipse/persistence/   # Core patched EclipseLink sources (19 classes)
 │   │   ├── config/                          # PersistenceUnitProperties

@@ -212,6 +212,11 @@ public class UnitOfWorkImpl extends AbstractSession implements org.eclipse.persi
     /** Flag indicating that the transaction for this UOW was already begun. */
     protected boolean wasTransactionBegunPrematurely;
 
+    //code added {eclipselink-full-dynamic patch}
+    /** True while commitToDatabase writes: the transaction is open, whatever wasTransactionBegunPrematurely says. */
+    private boolean writingToDatabase;
+    //end code added {eclipselink-full-dynamic patch}
+
     /** Allow for double merges of new objects by putting them into the cache. */
     protected boolean shouldNewObjectsBeCached;
 
@@ -636,6 +641,13 @@ public class UnitOfWorkImpl extends AbstractSession implements org.eclipse.persi
      */
     @Override
     public void beginEarlyTransaction() throws DatabaseException {
+        //code added {eclipselink-full-dynamic patch}
+        // A query run by a listener while the changes are written: the transaction is open, only its
+        // flag is lowered. A second level would never be closed, and the commit would be lost.
+        if (this.writingToDatabase) {
+            return;
+        }
+        //end code added {eclipselink-full-dynamic patch}
         beginTransaction();
         setWasTransactionBegunPrematurely(true);
     }
@@ -1472,6 +1484,9 @@ public class UnitOfWorkImpl extends AbstractSession implements org.eclipse.persi
             } else {
                 beginTransaction();
             }
+            //code added {eclipselink-full-dynamic patch}
+            this.writingToDatabase = true;
+            //end code added {eclipselink-full-dynamic patch}
 
             if (commitTransaction) {
                 setWasNonObjectLevelModifyQueryExecuted(false);
@@ -1573,6 +1588,11 @@ public class UnitOfWorkImpl extends AbstractSession implements org.eclipse.persi
                 throw exception;
             }
         }
+        //code added {eclipselink-full-dynamic patch}
+        finally {
+            this.writingToDatabase = false;
+        }
+        //end code added {eclipselink-full-dynamic patch}
     }
 
     /**
