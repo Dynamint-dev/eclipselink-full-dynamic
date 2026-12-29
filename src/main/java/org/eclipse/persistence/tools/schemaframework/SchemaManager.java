@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 1998, 2025 Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 1998, 2026 Oracle and/or its affiliates. All rights reserved.
  *
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License v. 2.0 which is available at
@@ -19,8 +19,12 @@
 //       - 389090: JPA 2.1 DDL Generation Support
 //     04/12/2013-2.5 Guy Pelletier
 //       - 405640: JPA 2.1 schema generation drop operation fails to include dropping defaulted fk constraints.
+//     12/05/2023: Tomas Kraus
+//       - New Jakarta Persistence 3.2 Features
 package org.eclipse.persistence.tools.schemaframework;
 
+import java.io.FileWriter;
+import java.io.IOException;
 import java.io.Writer;
 import java.net.URL;
 import java.util.HashMap;
@@ -28,13 +32,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import org.eclipse.persistence.descriptors.ClassDescriptor;
 import org.eclipse.persistence.exceptions.DatabaseException;
 import org.eclipse.persistence.exceptions.EclipseLinkException;
 import org.eclipse.persistence.exceptions.ValidationException;
 import org.eclipse.persistence.internal.databaseaccess.DatabaseAccessor;
-import org.eclipse.persistence.internal.helper.Helper;
 import org.eclipse.persistence.internal.sequencing.Sequencing;
 import org.eclipse.persistence.internal.sessions.AbstractRecord;
 import org.eclipse.persistence.internal.sessions.AbstractSession;
@@ -108,7 +112,7 @@ public class SchemaManager {
         try {
             schemaWriter.write(stringToWrite);
             schemaWriter.flush();
-        } catch (java.io.IOException ioException) {
+        } catch (IOException ioException) {
             throw ValidationException.fileError(ioException);
         }
     }
@@ -122,7 +126,6 @@ public class SchemaManager {
     }
 
     /**
-     * PUBLIC:
      * Close the schema writer.
      */
     public void closeDDLWriter() {
@@ -140,7 +143,7 @@ public class SchemaManager {
         try {
             schemaWriter.flush();
             schemaWriter.close();
-        } catch (java.io.IOException ioException) {
+        } catch (IOException ioException) {
             throw ValidationException.fileError(ioException);
         }
     }
@@ -612,7 +615,6 @@ public class SchemaManager {
     }
 
     /**
-     * PUBLIC:
      * Use this method to generate stored procedures based on the dynamic SQL generated
      * for your mappings and descriptors.  This should be used with caution as its maintenance
      * will be high.  Stored procedures may be generated either directly on the database
@@ -623,7 +625,6 @@ public class SchemaManager {
     }
 
     /**
-     * PUBLIC:
      * Use this method to generate stored procedures based on the dynamic SQL generated
      * for your mappings and descriptors.  This should be used with caution as s maintenance
      * will be high.  Stored procedures may be generated either directly on the database
@@ -634,7 +635,6 @@ public class SchemaManager {
     }
 
     /**
-     * PUBLIC:
      * Use this method to generate stored procedures based on the dynamic SQL generated
      * for your mappings and descriptors.  This should be used with caution as its maintenance
      * will be high.  Stored procedures may be generated either directly on the database
@@ -650,32 +650,26 @@ public class SchemaManager {
     }
 
     /**
-     * PUBLIC:
      * Use this method to generate stored procedures based on the dynamic SQL generated
      * for your mappings and descriptors.  This should be used with caution as its maintenance
      * will be high.  Stored procedures may be generated either directly on the database
      * or to a file.
      */
     public void generateStoredProceduresAndAmendmentClass(String path, String fullyQualifiedClassName) throws EclipseLinkException {
-        java.io.FileWriter fileWriter = null;
-        try {
-            StoredProcedureGenerator storedProcedureGenerator = new StoredProcedureGenerator(this);
+        StoredProcedureGenerator storedProcedureGenerator = new StoredProcedureGenerator(this);
 
-            if (!(path.endsWith("\\") || path.endsWith("/"))) {
-                path = path + "\\";
-            }
+        if (!(path.endsWith("\\") || path.endsWith("/"))) {
+            path = path + "\\";
+        }
 
-            String className = fullyQualifiedClassName.substring(fullyQualifiedClassName.lastIndexOf('.') + 1);
-            String packageName = fullyQualifiedClassName.substring(0, fullyQualifiedClassName.lastIndexOf('.'));
-            String fileName = path + className + ".java";
-            fileWriter = new java.io.FileWriter(fileName);
+        String className = fullyQualifiedClassName.substring(fullyQualifiedClassName.lastIndexOf('.') + 1);
+        String packageName = fullyQualifiedClassName.substring(0, fullyQualifiedClassName.lastIndexOf('.'));
+        String fileName = path + className + ".java";
+        try (FileWriter fileWriter = new FileWriter(fileName);){
             storedProcedureGenerator.generateStoredProcedures();
             storedProcedureGenerator.generateAmendmentClass(fileWriter, packageName, className);
-            fileWriter.close();
-        } catch (java.io.IOException ioException) {
+        } catch (IOException ioException) {
             throw ValidationException.fileError(ioException);
-        } finally {
-            Helper.close(fileWriter);
         }
     }
 
@@ -936,7 +930,6 @@ public class SchemaManager {
     }
 
     /**
-     * PUBLIC:
      * Output all DDL statements directly to the database.
      */
     public void outputDDLToDatabase() {
@@ -945,7 +938,6 @@ public class SchemaManager {
     }
 
     /**
-     * PUBLIC:
      * Output all DDL statements to a file writer specified by the name in the parameter.
      */
     public void outputDDLToFile(String fileName) {
@@ -962,12 +954,12 @@ public class SchemaManager {
 
     protected Writer getWriter(String fileName) {
         try {
-            return new java.io.FileWriter(fileName);
-        } catch (java.io.IOException ioException) {
+            return new FileWriter(fileName);
+        } catch (IOException ioException) {
             // Try a url next, otherwise throw the existing error.
             try {
                 URL url = new URL(fileName);
-                return new java.io.FileWriter(url.getFile());
+                return new FileWriter(url.getFile());
             } catch (Exception e) {
                 // MalformedURLException and IOException
                 throw ValidationException.fileError(ioException);
@@ -976,7 +968,6 @@ public class SchemaManager {
     }
 
     /**
-     * PUBLIC:
      * Output all DDL statements to a writer specified in the parameter.
      */
     public void outputDDLToWriter(Writer schemaWriter) {
@@ -1147,6 +1138,39 @@ public class SchemaManager {
         }
     }
 
+    /**
+     * Truncate all tables in the default table schema for the project this session is associated with.
+     *
+     * @param generateFKConstraints attempt to create fk constraints when {@code true}
+     */
+    public void truncateDefaultTables(boolean generateFKConstraints) {
+        boolean shouldLogExceptionStackTrace = getSession().getSessionLog().shouldLogExceptionStackTrace();
+        session.getSessionLog().setShouldLogExceptionStackTrace(false);
+
+        try {
+            TableCreator tableCreator = getDefaultTableCreator(generateFKConstraints);
+            tableCreator.truncateTables(session, this, generateFKConstraints);
+        } catch (DatabaseException exception) {
+            session.log(SessionLog.FINEST, SessionLog.DDL, "schema_default_truncate_tables_failed", exception.getLocalizedMessage());
+        } finally {
+            session.getSessionLog().setShouldLogExceptionStackTrace(shouldLogExceptionStackTrace);
+        }
+    }
+
+    /**
+     * Validate all tables in the default table schema for the project this session is associated with.
+     * @param onFailed optional {@link Consumer} to accept {@link List} of {@link TableValidationException}
+     *                 containing validation failures. Consumer is called <b>only</b> when validation failed
+     *                 and {@code onFailed} is not null
+     * @param generateFKConstraints attempt to create fk constraints when {@code true}
+     * @param full run full validation when {@code true} or simple when {@code false)
+     * @return value of {@code true} when validation passed or @code false} otherwise
+     */
+    public boolean validateDefaultTables(Consumer<List<TableValidationException>> onFailed, boolean generateFKConstraints, boolean full) {
+        TableCreator tableCreator = getDefaultTableCreator(generateFKConstraints);
+        return tableCreator.validateTables(session, this, onFailed, full);
+    }
+
     public void setSession(DatabaseSessionImpl session) {
         this.session = session;
     }
@@ -1161,7 +1185,6 @@ public class SchemaManager {
     }
 
     /**
-     * PUBLIC:
      * Return true if this SchemaManager should write to the database directly
      */
     public boolean shouldWriteToDatabase() {

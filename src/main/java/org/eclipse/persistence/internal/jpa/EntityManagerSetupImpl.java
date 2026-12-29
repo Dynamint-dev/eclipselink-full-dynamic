@@ -1,6 +1,6 @@
 /*
- * Copyright (c) 1998, 2025 Oracle and/or its affiliates. All rights reserved.
- * Copyright (c) 1998, 2025 IBM Corporation. All rights reserved.
+ * Copyright (c) 1998, 2026 Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 1998, 2024 IBM Corporation. All rights reserved.
  *
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License v. 2.0 which is available at
@@ -76,8 +76,6 @@
 //       - 480787 : Wrap several privileged method calls with a doPrivileged block
 //     12/03/2015-2.6 Dalia Abo Sheasha
 //       - 483582: Add the jakarta.persistence.sharedCache.mode property
-//     09/29/2016-2.7 Tomas Kraus
-//       - 426852: @GeneratedValue(strategy=GenerationType.IDENTITY) support in Oracle 12c
 //     09/14/2017-2.6 Will Dazey
 //       - 522312: Add the eclipselink.sequencing.start-sequence-at-nextval property
 //     10/24/2017-3.0 Tomas Kraus
@@ -87,7 +85,9 @@
 //     12/06/2018 - Will Dazey
 //       - 542491: Add new 'eclipselink.jdbc.force-bind-parameters' property to force enable binding
 //     09/02/2019-3.0 Alexandre Jacob
-//        - 527415: Fix code when locale is tr, az or lt
+//       - 527415: Fix code when locale is tr, az or lt
+//     12/05/2023: Tomas Kraus
+//       - New Jakarta Persistence 3.2 Features
 package org.eclipse.persistence.internal.jpa;
 
 import static org.eclipse.persistence.config.PersistenceUnitProperties.DDL_GENERATION;
@@ -110,6 +110,7 @@ import static org.eclipse.persistence.config.PersistenceUnitProperties.SCHEMA_GE
 import static org.eclipse.persistence.config.PersistenceUnitProperties.SCHEMA_GENERATION_SCRIPT_SOURCE;
 import static org.eclipse.persistence.config.PersistenceUnitProperties.SCHEMA_GENERATION_SCRIPT_THEN_METADATA_SOURCE;
 import static org.eclipse.persistence.config.PersistenceUnitProperties.SCHEMA_GENERATION_SQL_LOAD_SCRIPT_SOURCE;
+import static org.eclipse.persistence.config.PersistenceUnitProperties.SCHEMA_GENERATION_VERIFY_ACTION;
 import static org.eclipse.persistence.internal.jpa.EntityManagerFactoryProvider.generateDefaultTables;
 import static org.eclipse.persistence.internal.jpa.EntityManagerFactoryProvider.getConfigProperty;
 import static org.eclipse.persistence.internal.jpa.EntityManagerFactoryProvider.getConfigPropertyAsString;
@@ -127,16 +128,15 @@ import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
-import java.io.UnsupportedEncodingException;
 import java.io.Writer;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Method;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.net.URLConnection;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.rmi.Naming;
 import java.rmi.RemoteException;
 import java.security.AccessController;
@@ -158,6 +158,7 @@ import java.util.concurrent.TimeUnit;
 
 import jakarta.persistence.OptimisticLockException;
 import jakarta.persistence.PersistenceException;
+import jakarta.persistence.SchemaValidationException;
 import jakarta.persistence.SharedCacheMode;
 import jakarta.persistence.ValidationMode;
 import jakarta.persistence.metamodel.Attribute;
@@ -175,7 +176,7 @@ import jakarta.persistence.spi.PersistenceUnitTransactionType;
 import org.eclipse.persistence.annotations.IdValidation;
 import org.eclipse.persistence.config.BatchWriting;
 import org.eclipse.persistence.config.CacheCoordinationProtocol;
-import org.eclipse.persistence.config.CacheIsolationType;
+import org.eclipse.persistence.annotations.CacheIsolationType;
 import org.eclipse.persistence.descriptors.DescriptorCustomizer;
 import org.eclipse.persistence.config.ExclusiveConnectionMode;
 import org.eclipse.persistence.config.LoggerType;
@@ -183,6 +184,7 @@ import org.eclipse.persistence.config.ParserType;
 import org.eclipse.persistence.config.PersistenceUnitProperties;
 import org.eclipse.persistence.config.ProfilerType;
 import org.eclipse.persistence.config.RemoteProtocol;
+import org.eclipse.persistence.internal.core.helper.CoreClassConstants;
 import org.eclipse.persistence.sessions.SessionCustomizer;
 import org.eclipse.persistence.config.SystemProperties;
 import org.eclipse.persistence.descriptors.ClassDescriptor;
@@ -198,17 +200,16 @@ import org.eclipse.persistence.exceptions.ConversionException;
 import org.eclipse.persistence.exceptions.DatabaseException;
 import org.eclipse.persistence.exceptions.DescriptorException;
 import org.eclipse.persistence.exceptions.EclipseLinkException;
-import org.eclipse.persistence.exceptions.EntityManagerSetupException;
+import org.eclipse.persistence.jpa.exceptions.EntityManagerSetupException;
 import org.eclipse.persistence.exceptions.ExceptionHandler;
 import org.eclipse.persistence.exceptions.IntegrityException;
-import org.eclipse.persistence.exceptions.PersistenceUnitLoadingException;
+import org.eclipse.persistence.jpa.exceptions.PersistenceUnitLoadingException;
 import org.eclipse.persistence.exceptions.ValidationException;
 import org.eclipse.persistence.internal.databaseaccess.BatchWritingMechanism;
 import org.eclipse.persistence.internal.databaseaccess.DatabaseAccessor;
 import org.eclipse.persistence.internal.databaseaccess.DatasourcePlatform;
 import org.eclipse.persistence.internal.descriptors.OptimisticLockingPolicy;
 import org.eclipse.persistence.internal.descriptors.OptimisticLockingPolicy.LockOnChange;
-import org.eclipse.persistence.internal.helper.ClassConstants;
 import org.eclipse.persistence.internal.helper.ConcurrencyManager;
 import org.eclipse.persistence.internal.helper.ConcurrencyUtil;
 import org.eclipse.persistence.internal.helper.Helper;
@@ -234,7 +235,6 @@ import org.eclipse.persistence.internal.jpa.metamodel.proxy.ListAttributeProxyIm
 import org.eclipse.persistence.internal.jpa.metamodel.proxy.MapAttributeProxyImpl;
 import org.eclipse.persistence.internal.jpa.metamodel.proxy.SetAttributeProxyImpl;
 import org.eclipse.persistence.internal.jpa.metamodel.proxy.SingularAttributeProxyImpl;
-import org.eclipse.persistence.internal.jpa.weaving.ClassDetails;
 import org.eclipse.persistence.internal.jpa.weaving.PersistenceWeaver;
 import org.eclipse.persistence.internal.jpa.weaving.TransformerFactory;
 import org.eclipse.persistence.internal.localization.ExceptionLocalization;
@@ -243,9 +243,7 @@ import org.eclipse.persistence.internal.security.PrivilegedAccessHelper;
 import org.eclipse.persistence.internal.security.PrivilegedClassForName;
 import org.eclipse.persistence.internal.security.PrivilegedGetDeclaredField;
 import org.eclipse.persistence.internal.security.PrivilegedGetDeclaredFields;
-import org.eclipse.persistence.internal.security.PrivilegedGetDeclaredMethod;
 import org.eclipse.persistence.internal.security.PrivilegedGetValueFromField;
-import org.eclipse.persistence.internal.security.PrivilegedMethodInvoker;
 import org.eclipse.persistence.internal.security.PrivilegedNewInstanceFromClass;
 import org.eclipse.persistence.internal.security.SecurableObjectHolder;
 import org.eclipse.persistence.internal.sessions.AbstractSession;
@@ -300,6 +298,7 @@ import org.eclipse.persistence.tools.profiler.PerformanceMonitor;
 import org.eclipse.persistence.tools.profiler.PerformanceProfiler;
 import org.eclipse.persistence.tools.profiler.QueryMonitor;
 import org.eclipse.persistence.tools.schemaframework.SchemaManager;
+import org.eclipse.persistence.tools.schemaframework.TableValidationException;
 import org.eclipse.persistence.tools.tuning.SafeModeTuner;
 import org.eclipse.persistence.tools.tuning.SessionTuner;
 import org.eclipse.persistence.tools.tuning.StandardTuner;
@@ -461,10 +460,23 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
      * will no longer be associated with new EntityManagerFactories
      */
     protected boolean isMetadataExpired = false;
-    /*
-     * Used to distinguish the various DDL options
+
+    /**
+     * Used to distinguish the various DDL options.
+     * Verification option is not included, because it does not modify the database content.
      */
-    protected enum TableCreationType {NONE, CREATE, DROP, DROP_AND_CREATE, EXTEND};
+    protected enum TableCreationType {
+        /** Specifies that database tables should not be created or dropped. */
+        NONE,
+        /** Specifies that database tables should be created. */
+        CREATE,
+        /** Specifies that database tables should be dropped. */
+        DROP,
+        /** Specifies that database tables should be dropped, then created. */
+        DROP_AND_CREATE,
+        /** Specifies that database tables should be created and if existing, missing columns will be added. */
+        EXTEND
+    }
 
     /*
      * PersistenceException responsible for the invalid state.
@@ -819,7 +831,6 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                     if (getDatabaseSession().isRemoteSession() && !getDatabaseSession().getAccessor().isConnected()) {
                         getDatabaseSession().getAccessor().connect(getDatabaseSession().getLogin(), getDatabaseSession());
                     }
-                    session.getDatasourcePlatform().initIdentitySequences(getDatabaseSession(), MetadataProject.DEFAULT_IDENTITY_GENERATOR);
                     updateTunerPostDeploy(deployProperties, classLoaderToUse);
                     this.deployLock.release();
                     isLockAcquired = false;
@@ -1180,7 +1191,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                 try {
                     java.rmi.registry.LocateRegistry.createRegistry(1099);
                 } catch (Exception exception) {
-                    System.out.println("Security violation " + exception.toString());
+                    System.out.println("Security violation " + exception);
                 }
                 // Create local instance of the factory
                 try {
@@ -1349,11 +1360,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                 } else {
                     session.handleException(ValidationException.invalidProfilerClass(newProfilerClassName));
                 }
-            } catch (IllegalAccessException e) {
-                session.handleException(ValidationException.cannotInstantiateProfilerClass(newProfilerClassName,e));
-            } catch (PrivilegedActionException e) {
-                session.handleException(ValidationException.cannotInstantiateProfilerClass(newProfilerClassName,e));
-            } catch (InstantiationException e) {
+            } catch (IllegalAccessException | InstantiationException | PrivilegedActionException e) {
                 session.handleException(ValidationException.cannotInstantiateProfilerClass(newProfilerClassName,e));
             }
         }
@@ -1400,7 +1407,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
      *
      */
     protected List<StructConverter> getStructConverters(ClassLoader realClassLoader) {
-        List<StructConverter> structConverters = new ArrayList<StructConverter>();
+        List<StructConverter> structConverters = new ArrayList<>();
         if (session.getProject().getStructConverters() != null) {
             for (String converter: session.getProject().getStructConverters()) {
                 Class<?> clazz = null;
@@ -1416,9 +1423,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                     structConverters.add((StructConverter) buildObjectForClass(clazz, StructConverter.class));
                 } catch (PrivilegedActionException e) {
                     throw ValidationException.errorInstantiatingClass(clazz, e.getException());
-                } catch (IllegalAccessException e) {
-                    throw ValidationException.errorInstantiatingClass(clazz, e);
-                }  catch (InstantiationException e) {
+                } catch (IllegalAccessException | InstantiationException e) {
                     throw ValidationException.errorInstantiatingClass(clazz, e);
                 }
             }
@@ -1846,7 +1851,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
 
                             tempSession.setName(this.sessionName);
                             tempSession.setSessionLog(session.getSessionLog());
-                            tempSession.getSessionLog().setSession(tempSession);
+                            tempSession.getSessionLog().setSessionName(tempSession.getName());
                             if (this.staticWeaveInfo != null) {
                                 tempSession.setLogLevel(this.staticWeaveInfo.getLogLevel());
                             }
@@ -1917,7 +1922,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                 warnOldProperties(predeployProperties, session);
                 session.getPlatform().setConversionManager(new JPAConversionManager());
 
-
+                // PersistenceUnitTransactionType is deprecated in Jakarta Persistence 3.2, this needs to be updated
                 PersistenceUnitTransactionType transactionType = null;
                 //bug 5867753: find and override the transaction type
                 String transTypeString = getConfigPropertyAsStringLogDebug(
@@ -3206,11 +3211,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                 } else {
                     session.handleException(ValidationException.invalidSessionEventListenerClass(sessionEventListenerClassName));
                 }
-            } catch (IllegalAccessException e) {
-                session.handleException(ValidationException.cannotInstantiateSessionEventListenerClass(sessionEventListenerClassName,e));
-            } catch (PrivilegedActionException e) {
-                session.handleException(ValidationException.cannotInstantiateSessionEventListenerClass(sessionEventListenerClassName,e));
-            } catch (InstantiationException e) {
+            } catch (IllegalAccessException | InstantiationException | PrivilegedActionException e) {
                 session.handleException(ValidationException.cannotInstantiateSessionEventListenerClass(sessionEventListenerClassName,e));
             }
         }
@@ -3232,11 +3233,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                 } else {
                     session.handleException(ValidationException.invalidExceptionHandlerClass(exceptionHandlerClassName));
                 }
-            } catch (IllegalAccessException e) {
-                session.handleException(ValidationException.cannotInstantiateExceptionHandlerClass(exceptionHandlerClassName,e));
-            } catch (PrivilegedActionException e) {
-                session.handleException(ValidationException.cannotInstantiateExceptionHandlerClass(exceptionHandlerClassName,e));
-            } catch (InstantiationException e) {
+            } catch (IllegalAccessException | InstantiationException | PrivilegedActionException e) {
                 session.handleException(ValidationException.cannotInstantiateExceptionHandlerClass(exceptionHandlerClassName,e));
             }
         }
@@ -3250,35 +3247,41 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
         String batchWritingSettingString = PropertiesHandler.getPropertyValueLogDebug(PersistenceUnitProperties.BATCH_WRITING, persistenceProperties, this.session);
         if (batchWritingSettingString != null) {
              this.session.getPlatform().setUsesBatchWriting(batchWritingSettingString != BatchWriting.None);
-             if (batchWritingSettingString == BatchWriting.JDBC) {
-                 this.session.getPlatform().setUsesJDBCBatchWriting(true);
-                 this.session.getPlatform().setUsesNativeBatchWriting(false);
-             } else if (batchWritingSettingString == BatchWriting.Buffered) {
-                 this.session.getPlatform().setUsesJDBCBatchWriting(false);
-                 this.session.getPlatform().setUsesNativeBatchWriting(false);
-             } else if (batchWritingSettingString == BatchWriting.OracleJDBC) {
-                 this.session.getPlatform().setUsesNativeBatchWriting(true);
-                 this.session.getPlatform().setUsesJDBCBatchWriting(true);
-             } else if (batchWritingSettingString == BatchWriting.None) {
-                 // Nothing required.
-             } else {
-                 if (batchWritingSettingString.equalsIgnoreCase("ExaLogic")) {
-                     batchWritingSettingString = "oracle.toplink.exalogic.batch.DynamicParameterizedBatchWritingMechanism";
-                 }
-                 BatchWritingMechanism mechanism = null;
-                 try {
-                     Class<? extends BatchWritingMechanism> cls = findClassForProperty(batchWritingSettingString, PersistenceUnitProperties.BATCH_WRITING, loader);
-                     Constructor<? extends BatchWritingMechanism> constructor = cls.getConstructor();
-                     mechanism = constructor.newInstance();
-                 } catch (Exception exception) {
-                     if (batchWritingSettingString.indexOf('.') == -1) {
-                         throw new IllegalArgumentException(ExceptionLocalization.buildMessage("ejb30-illegal-property-value", new Object[]{PersistenceUnitProperties.BATCH_WRITING, batchWritingSettingString}));
-                     } else {
-                         throw EntityManagerSetupException.failedToInstantiateProperty(batchWritingSettingString, PersistenceUnitProperties.BATCH_WRITING, exception);
-                     }
-                 }
-                 this.session.getPlatform().setBatchWritingMechanism(mechanism);
-             }
+            switch (batchWritingSettingString) {
+                case BatchWriting.JDBC -> {
+                    this.session.getPlatform().setUsesJDBCBatchWriting(true);
+                    this.session.getPlatform().setUsesNativeBatchWriting(false);
+                }
+                case BatchWriting.Buffered -> {
+                    this.session.getPlatform().setUsesJDBCBatchWriting(false);
+                    this.session.getPlatform().setUsesNativeBatchWriting(false);
+                }
+                case BatchWriting.OracleJDBC -> {
+                    this.session.getPlatform().setUsesNativeBatchWriting(true);
+                    this.session.getPlatform().setUsesJDBCBatchWriting(true);
+                }
+                case BatchWriting.None -> {
+                    // Nothing required.
+                }
+                default -> {
+                    if (batchWritingSettingString.equalsIgnoreCase("ExaLogic")) {
+                        batchWritingSettingString = "oracle.toplink.exalogic.batch.DynamicParameterizedBatchWritingMechanism";
+                    }
+                    BatchWritingMechanism mechanism = null;
+                    try {
+                        Class<? extends BatchWritingMechanism> cls = findClassForProperty(batchWritingSettingString, PersistenceUnitProperties.BATCH_WRITING, loader);
+                        Constructor<? extends BatchWritingMechanism> constructor = cls.getConstructor();
+                        mechanism = constructor.newInstance();
+                    } catch (Exception exception) {
+                        if (batchWritingSettingString.indexOf('.') == -1) {
+                            throw new IllegalArgumentException(ExceptionLocalization.buildMessage("ejb30-illegal-property-value", new Object[]{PersistenceUnitProperties.BATCH_WRITING, batchWritingSettingString}));
+                        } else {
+                            throw EntityManagerSetupException.failedToInstantiateProperty(batchWritingSettingString, PersistenceUnitProperties.BATCH_WRITING, exception);
+                        }
+                    }
+                    this.session.getPlatform().setBatchWritingMechanism(mechanism);
+                }
+            }
         }
         // Set batch size.
         String sizeString = EntityManagerFactoryProvider.getConfigPropertyAsStringLogDebug(PersistenceUnitProperties.BATCH_WRITING_SIZE, persistenceProperties, this.session);
@@ -4075,22 +4078,8 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
         }
 
         //otherwise:
-        ValidationMode validationMode = null;
         // Initialize with value in persitence.xml
-        // Using reflection to call getValidationMode to prevent blowing up while we are running in JPA 1.0 environment
-        // (This would be all JavaEE5 appservers) where PersistenceUnitInfo does not implement method getValidationMode().
-        try {
-            Method method = null;
-            if (PrivilegedAccessHelper.shouldUsePrivilegedAccess()) {
-                method = AccessController.doPrivileged(new PrivilegedGetDeclaredMethod(PersistenceUnitInfo.class, "getValidationMode", null));
-                validationMode = (ValidationMode) AccessController.doPrivileged(new PrivilegedMethodInvoker(method, persitenceUnitInfo));
-            } else {
-                method = PrivilegedAccessHelper.getDeclaredMethod(PersistenceUnitInfo.class, "getValidationMode", null);
-                validationMode = PrivilegedAccessHelper.invokeMethod(method, persitenceUnitInfo, null);
-            }
-        } catch (Throwable exception) {
-            // We are running in JavaEE5 environment. Catch and swallow any exceptions and return null.
-        }
+        ValidationMode validationMode = persitenceUnitInfo.getValidationMode();
 
         if(validationMode == null) {
             // Default to AUTO as specified in JPA spec.
@@ -4124,6 +4113,15 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
      * @since Java Persistence 2.0
      */
     protected void initializeCanonicalMetamodel(Metamodel model) {
+//code added {eclipselink-full-dynamic patch}
+        // Looking each canonical metamodel class (Entity_) up with Class.forName fails only after
+        // walking every jar of the class loader, for every managed type at every metadata refresh.
+        // An application that generates none can skip it with
+        // -Declipselink-full-dynamic.canonical-metamodel=false. Enabled by default, as JPA specifies.
+        if (!Boolean.parseBoolean(System.getProperty("eclipselink-full-dynamic.canonical-metamodel", "true"))) {
+            return;
+        }
+//end code added {eclipselink-full-dynamic patch}
         // 338837: verify that the collection is not empty - this would mean entities did not make it into the search path
         if(null == model.getManagedTypes() || model.getManagedTypes().isEmpty()) {
             getSession().log(SessionLog.FINER, SessionLog.METAMODEL, "metamodel_type_collection_empty");
@@ -4132,7 +4130,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
             boolean classInitialized = false;
             String className = MetadataHelper.getQualifiedCanonicalName(manType.getJavaType().getName(), getSession());
             try {
-                Class<?> clazz = this.getSession().getDatasourcePlatform().convertObject(className, ClassConstants.CLASS);
+                Class<?> clazz = this.getSession().getDatasourcePlatform().convertObject(className, CoreClassConstants.CLASS);
                 classInitialized=true;
                 this.getSession().log(SessionLog.FINER, SessionLog.METAMODEL, "metamodel_canonical_model_class_found", className);
                 String fieldName = "";
@@ -4224,7 +4222,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
         this.compositeMemberEmSetupImpls = new HashSet<>(compositeMemberPuInfos.size());
         this.processor = new MetadataProcessor();
         if (enableWeaving) {
-            this.weaver = new PersistenceWeaver(new HashMap<String, ClassDetails>());
+            this.weaver = new PersistenceWeaver(new HashMap<>());
         }
 
         // create containedEmSetupImpls and predeploy them for the first time.
@@ -4323,7 +4321,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
             boolean classInitialized = false;
             String className = MetadataHelper.getQualifiedCanonicalName(((ManagedTypeImpl)manType).getJavaTypeName(), getSession());
             try {
-                Class<?> clazz = this.getSession().getDatasourcePlatform().convertObject(className, ClassConstants.CLASS);
+                Class<?> clazz = this.getSession().getDatasourcePlatform().convertObject(className, CoreClassConstants.CLASS);
                 classInitialized=true;
                 this.getSession().log(SessionLog.FINER, SessionLog.METAMODEL, "metamodel_canonical_model_class_found", className);
                 Field[] fields = null;
@@ -4365,10 +4363,8 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                         }
                     }
                 }
-            } catch (PrivilegedActionException pae){
+            } catch (PrivilegedActionException | IllegalAccessException pae){
                 getSession().logThrowable(SessionLog.FINEST,  SessionLog.METAMODEL, pae);
-            } catch (IllegalAccessException iae){
-                getSession().logThrowable(SessionLog.FINEST,  SessionLog.METAMODEL, iae);
             } catch (ConversionException ce){
             }
             if (!classInitialized) {
@@ -4512,13 +4508,8 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
     public static void throwPersistenceUnitNameAlreadyInUseException(String puName, PersistenceUnitInfo newPuInfo, PersistenceUnitInfo exsitingPuInfo) {
         String puUrl;
         String anotherPuUrl;
-        try {
-            puUrl = URLDecoder.decode(newPuInfo.getPersistenceUnitRootUrl().toString(), "UTF8");
-            anotherPuUrl = URLDecoder.decode(exsitingPuInfo.getPersistenceUnitRootUrl().toString(), "UTF8");
-        } catch (UnsupportedEncodingException e) {
-            puUrl = newPuInfo.getPersistenceUnitRootUrl().toString();
-            anotherPuUrl = exsitingPuInfo.getPersistenceUnitRootUrl().toString();
-        }
+        puUrl = URLDecoder.decode(newPuInfo.getPersistenceUnitRootUrl().toString(), StandardCharsets.UTF_8);
+        anotherPuUrl = URLDecoder.decode(exsitingPuInfo.getPersistenceUnitRootUrl().toString(), StandardCharsets.UTF_8);
         throw PersistenceUnitLoadingException.persistenceUnitNameAlreadyInUse(puName, puUrl, anotherPuUrl);
     }
 
@@ -4529,21 +4520,20 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
      * This call will mean any users of this EntityManagerSetupImpl will get the new version the next time
      * they look it up (for instance and EntityManager creation time)
      */
-    public EntityManagerSetupImpl refreshMetadata(Map properties){
+    public EntityManagerSetupImpl refreshMetadata(Map<String, ?> properties){
         String sessionName = getSessionName();
         String uniqueName = getPersistenceUnitUniqueName();
         EntityManagerSetupImpl newSetupImpl = new EntityManagerSetupImpl(uniqueName, sessionName);
         newSetupImpl.setIsInContainerMode(isInContainerMode);
         newSetupImpl.enableWeaving = enableWeaving;
-        Map<Object, Object> refreshProperties = new HashMap<>();
-        refreshProperties.putAll(getSession().getProperties());
+        Map<Object, Object> refreshProperties = new HashMap<>(getSession().getProperties());
         if (properties != null){
             refreshProperties.putAll(properties);
         }
-        //code removed {eclipselink-full-dynamic patch}
+//code removed {eclipselink-full-dynamic patch}
         //newSetupImpl.predeploy(getPersistenceUnitInfo(), refreshProperties);
-        //end code removed {eclipselink-full-dynamic patch}
-        //code added {eclipselink-full-dynamic patch}
+//end code removed {eclipselink-full-dynamic patch}
+//code added {eclipselink-full-dynamic patch}
         // The transformer produced by this predeploy knows the classes discovered with the
         // refreshed properties (e.g. JARS_TO_ANALYZE plugin jars). The bootstrap path
         // (PersistenceProvider.createContainerEntityManagerFactory) registers it via
@@ -4559,7 +4549,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                         "refreshMetadata: could not register refreshed weaver transformer: " + e, null, false);
             }
         }
-        //end code added {eclipselink-full-dynamic patch}
+//end code added {eclipselink-full-dynamic patch}
         // newSetupImpl has been already predeployed, predeploy will just increment factoryCount.
         if (!isInContainerMode) {
             newSetupImpl.predeploy(getPersistenceUnitInfo(), refreshProperties);
@@ -4586,7 +4576,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
      * @see #refreshMetadata(Map)
      */
     @Override
-    public void triggerMetadataRefresh(Map properties){
+    public void triggerMetadataRefresh(Map<String, ?> properties){
         refreshMetadata(properties);
     }
 
@@ -4594,7 +4584,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
      * INTERNAL:
      * Generate the DDL per the properties specified.
      */
-    public void writeDDL(Map props, DatabaseSessionImpl session, ClassLoader classLoader) {
+    public void writeDDL(Map<String, ?> props, DatabaseSessionImpl session, ClassLoader classLoader) {
         if (this.compositeMemberEmSetupImpls == null) {
             // Generate the DDL if we find either EclipseLink or JPA DDL generation properties.
             // Note, we do one or the other, that is, we do not mix the properties by default
@@ -4614,41 +4604,52 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                 // Schema generation for the database.
                 if (hasConfigProperty(SCHEMA_GENERATION_DATABASE_ACTION, props)) {
                     String databaseGenerationAction = getConfigPropertyAsString(SCHEMA_GENERATION_DATABASE_ACTION, props).toLowerCase(Locale.ROOT);
-
-                    if (! databaseGenerationAction.equals(SCHEMA_GENERATION_NONE_ACTION)) {
-                        if (databaseGenerationAction.equals(SCHEMA_GENERATION_CREATE_ACTION)) {
+                    switch (databaseGenerationAction) {
+                        case SCHEMA_GENERATION_NONE_ACTION:
+                            break;
+                        case SCHEMA_GENERATION_CREATE_ACTION:
                             writeDDL(SCHEMA_GENERATION_CREATE_SOURCE, SCHEMA_GENERATION_CREATE_SCRIPT_SOURCE, TableCreationType.CREATE, props, session, classLoader);
-                        } else if (databaseGenerationAction.equals(PersistenceUnitProperties.CREATE_OR_EXTEND)) {
+                            break;
+                        case PersistenceUnitProperties.CREATE_OR_EXTEND:
                             writeDDL(SCHEMA_GENERATION_CREATE_SOURCE, SCHEMA_GENERATION_CREATE_SCRIPT_SOURCE, TableCreationType.EXTEND, props, session, classLoader);
-                        } else if (databaseGenerationAction.equals(SCHEMA_GENERATION_DROP_ACTION)) {
+                            break;
+                        case SCHEMA_GENERATION_DROP_ACTION:
                             writeDDL(SCHEMA_GENERATION_DROP_SOURCE, SCHEMA_GENERATION_DROP_SCRIPT_SOURCE, TableCreationType.DROP, props, session, classLoader);
-                        } else if (databaseGenerationAction.equals(SCHEMA_GENERATION_DROP_AND_CREATE_ACTION)) {
+                            break;
+                        case SCHEMA_GENERATION_DROP_AND_CREATE_ACTION:
                             writeDDL(SCHEMA_GENERATION_DROP_SOURCE, SCHEMA_GENERATION_DROP_SCRIPT_SOURCE, TableCreationType.DROP, props, session, classLoader);
                             writeDDL(SCHEMA_GENERATION_CREATE_SOURCE, SCHEMA_GENERATION_CREATE_SCRIPT_SOURCE, TableCreationType.CREATE, props, session, classLoader);
-                        } else {
+                            break;
+                        case SCHEMA_GENERATION_VERIFY_ACTION:
+                            verifySchema(session, props);
+                            break;
+                        default:
                             String validOptions = SCHEMA_GENERATION_CREATE_ACTION + ", " + SCHEMA_GENERATION_DROP_ACTION + ", " +  SCHEMA_GENERATION_DROP_AND_CREATE_ACTION + ", " + PersistenceUnitProperties.CREATE_OR_EXTEND;
                             session.log(SessionLog.WARNING, SessionLog.PROPERTIES, "ddl_generation_unknown_property_value", new Object[] {SCHEMA_GENERATION_DATABASE_ACTION, databaseGenerationAction, persistenceUnitInfo.getPersistenceUnitName(), validOptions});
-                        }
                     }
                 }
 
                 // Schema generation for target scripts.
                 if (hasConfigProperty(SCHEMA_GENERATION_SCRIPTS_ACTION, props)) {
                     String scriptsGenerationAction = getConfigPropertyAsString(SCHEMA_GENERATION_SCRIPTS_ACTION, props).toLowerCase(Locale.ROOT);
-
-                    if (! scriptsGenerationAction.equals(SCHEMA_GENERATION_NONE_ACTION)) {
-                        if (scriptsGenerationAction.equals(SCHEMA_GENERATION_CREATE_ACTION)) {
+                    switch (scriptsGenerationAction) {
+                        case SCHEMA_GENERATION_NONE_ACTION:
+                            break;
+                        case SCHEMA_GENERATION_CREATE_ACTION:
                             writeMetadataDDLToScript(TableCreationType.CREATE, props, session, classLoader);
-                        } else if (scriptsGenerationAction.equals(PersistenceUnitProperties.CREATE_OR_EXTEND)) {
+                            break;
+                        case PersistenceUnitProperties.CREATE_OR_EXTEND:
                             writeMetadataDDLToScript(TableCreationType.EXTEND, props, session, classLoader);
-                        } else if (scriptsGenerationAction.equals(SCHEMA_GENERATION_DROP_ACTION)) {
+                            break;
+                        case SCHEMA_GENERATION_DROP_ACTION:
                             writeMetadataDDLToScript(TableCreationType.DROP, props, session, classLoader);
-                        } else if (scriptsGenerationAction.equals(SCHEMA_GENERATION_DROP_AND_CREATE_ACTION)) {
+                            break;
+                        case SCHEMA_GENERATION_DROP_AND_CREATE_ACTION:
                             writeMetadataDDLToScript(TableCreationType.DROP_AND_CREATE, props, session, classLoader);
-                        } else {
-                            String validOptions = SCHEMA_GENERATION_CREATE_ACTION + ", " + SCHEMA_GENERATION_DROP_ACTION + ", " +  SCHEMA_GENERATION_DROP_AND_CREATE_ACTION;
-                            session.log(SessionLog.WARNING, SessionLog.PROPERTIES, "ddl_generation_unknown_property_value", new Object[] {SCHEMA_GENERATION_SCRIPTS_ACTION, scriptsGenerationAction, persistenceUnitInfo.getPersistenceUnitName(), validOptions});
-                        }
+                            break;
+                        default:
+                                String validOptions = SCHEMA_GENERATION_CREATE_ACTION + ", " + SCHEMA_GENERATION_DROP_ACTION + ", " + SCHEMA_GENERATION_DROP_AND_CREATE_ACTION;
+                                session.log(SessionLog.WARNING, SessionLog.PROPERTIES, "ddl_generation_unknown_property_value", new Object[] {SCHEMA_GENERATION_SCRIPTS_ACTION, scriptsGenerationAction, persistenceUnitInfo.getPersistenceUnitName(), validOptions});
                     }
                 }
 
@@ -4657,10 +4658,12 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
             }
         } else {
             // composite
-            Map compositeMemberMapOfProperties = (Map)getConfigProperty(PersistenceUnitProperties.COMPOSITE_UNIT_PROPERTIES, props);
+            @SuppressWarnings("unchecked")
+            Map<String, ?> compositeMemberMapOfProperties = (Map<String, ?>)getConfigProperty(PersistenceUnitProperties.COMPOSITE_UNIT_PROPERTIES, props);
             for(EntityManagerSetupImpl compositeMemberEmSetupImpl : this.compositeMemberEmSetupImpls) {
                 // the properties guaranteed to be non-null after updateCompositeMemberProperties call
-                Map compositeMemberProperties = (Map)compositeMemberMapOfProperties.get(compositeMemberEmSetupImpl.getPersistenceUnitInfo().getPersistenceUnitName());
+                @SuppressWarnings("unchecked")
+                Map<String, ?> compositeMemberProperties = (Map<String, ?>)compositeMemberMapOfProperties.get(compositeMemberEmSetupImpl.getPersistenceUnitInfo().getPersistenceUnitName());
                 compositeMemberEmSetupImpl.writeDDL(compositeMemberProperties, session, classLoader);
             }
         }
@@ -4671,26 +4674,31 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
      * Generate the DDL from the persistence unit metadata. This DDL generation
      * utilizes the EclipseLink DDL properties.
      */
-    protected void writeDDL(String ddlGeneration, Map props, DatabaseSessionImpl session, ClassLoader classLoader) {
-        // By default the table creation type will be 'none'.
+    protected void writeDDL(String ddlGeneration, Map<String, ?> props, DatabaseSessionImpl session, ClassLoader classLoader) {
+        // By default, the table creation type will be 'none'.
         TableCreationType ddlType = TableCreationType.NONE;
 
-        if (ddlGeneration.equals(PersistenceUnitProperties.CREATE_ONLY)) {
-            ddlType = TableCreationType.CREATE;
-        } else if (ddlGeneration.equals(PersistenceUnitProperties.DROP_ONLY)) {
-            ddlType = TableCreationType.DROP;
-        } else if (ddlGeneration.equals(PersistenceUnitProperties.DROP_AND_CREATE)) {
-            ddlType = TableCreationType.DROP_AND_CREATE;
-        } else if (ddlGeneration.equals(PersistenceUnitProperties.CREATE_OR_EXTEND)) {
-            ddlType = TableCreationType.EXTEND;
-        } else {
-            // Log a warning if we have an unknown ddl generation.
-            String validOptions = PersistenceUnitProperties.NONE + ", " +
-                                  PersistenceUnitProperties.CREATE_ONLY + ", " +
-                                  PersistenceUnitProperties.DROP_ONLY + ", " +
-                                  PersistenceUnitProperties.DROP_AND_CREATE + ", " +
-                                  PersistenceUnitProperties.CREATE_OR_EXTEND;
-            session.log(SessionLog.WARNING, SessionLog.PROPERTIES, "ddl_generation_unknown_property_value", new Object[] {PersistenceUnitProperties.DDL_GENERATION, ddlGeneration, persistenceUnitInfo.getPersistenceUnitName(), validOptions});
+        switch (ddlGeneration) {
+            case PersistenceUnitProperties.CREATE_ONLY:
+                ddlType = TableCreationType.CREATE;
+                break;
+            case PersistenceUnitProperties.DROP_ONLY:
+                ddlType = TableCreationType.DROP;
+                break;
+            case PersistenceUnitProperties.DROP_AND_CREATE:
+                ddlType = TableCreationType.DROP_AND_CREATE;
+                break;
+            case PersistenceUnitProperties.CREATE_OR_EXTEND:
+                ddlType = TableCreationType.EXTEND;
+                break;
+            default:
+                // Log a warning if we have an unknown ddl generation.
+                String validOptions = PersistenceUnitProperties.NONE + ", " +
+                        PersistenceUnitProperties.CREATE_ONLY + ", " +
+                        PersistenceUnitProperties.DROP_ONLY + ", " +
+                        PersistenceUnitProperties.DROP_AND_CREATE + ", " +
+                        PersistenceUnitProperties.CREATE_OR_EXTEND;
+                session.log(SessionLog.WARNING, SessionLog.PROPERTIES, "ddl_generation_unknown_property_value", new Object[] {PersistenceUnitProperties.DDL_GENERATION, ddlGeneration, persistenceUnitInfo.getPersistenceUnitName(), validOptions});
         }
 
         if (ddlType != TableCreationType.NONE) {
@@ -4788,13 +4796,13 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
     @Deprecated
     protected void writeDDLToFiles(SchemaManager mgr, String appLocation, Object createDDLJdbc, Object dropDDLJdbc,
             TableCreationType ddlType) {
-        writeDDLToFiles(mgr, appLocation, createDDLJdbc, dropDDLJdbc, ddlType, Collections.EMPTY_MAP);
+        writeDDLToFiles(mgr, appLocation, createDDLJdbc, dropDDLJdbc, ddlType, Collections.emptyMap());
     }
 
     /**
      * Write the DDL to the files provided.
      */
-    protected void writeDDLToFiles(SchemaManager mgr, String appLocation, Object createDDLJdbc, Object dropDDLJdbc, TableCreationType ddlType, Map props) {
+    protected void writeDDLToFiles(SchemaManager mgr, String appLocation, Object createDDLJdbc, Object dropDDLJdbc, TableCreationType ddlType, Map<String, ?> props) {
         // Ensure that the appLocation string ends with File.separator if
         // specified. In JPA there is no default for app location, however, if
         // the user did specify one, we'll use it.
@@ -4804,7 +4812,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
             if (createDDLJdbc == null) {
                 // Using EclipseLink properties, the create script has a default.
                 // Using JPA properties, the user must specify the target else an exception must be thrown.
-                throw new IllegalArgumentException(ExceptionLocalization.buildMessage("jpa21-ddl-create-script-target-not-specified"));
+                throw new IllegalArgumentException(ExceptionLocalization.buildMessage("jpa21-ddl-create-script-target-not-specified", new Object[]{SCHEMA_GENERATION_SCRIPTS_CREATE_TARGET}));
             } else if (createDDLJdbc instanceof Writer) {
                 mgr.outputCreateDDLToWriter((Writer) createDDLJdbc);
             } else {
@@ -4817,7 +4825,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
             if (dropDDLJdbc == null) {
                 // Using EclipseLink properties, the drop script has a default.
                 // Using JPA properties, the user must specify the target else an exception must be thrown.
-                throw new IllegalArgumentException(ExceptionLocalization.buildMessage("jpa21-ddl-drop-script-target-not-specified"));
+                throw new IllegalArgumentException(ExceptionLocalization.buildMessage("jpa21-ddl-drop-script-target-not-specified", new Object[]{SCHEMA_GENERATION_SCRIPTS_DROP_TARGET}));
             } else if (dropDDLJdbc instanceof Writer) {
                 mgr.outputDropDDLToWriter((Writer) dropDDLJdbc);
             } else if (dropDDLJdbc instanceof String) {
@@ -4838,7 +4846,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
      * INTERNAL:
      * Generate and write DDL from the persistence unit metadata to the database.
      */
-    protected void writeMetadataDDLToDatabase(TableCreationType tableCreationType, Map props, DatabaseSessionImpl session, ClassLoader classLoader) {
+    protected void writeMetadataDDLToDatabase(TableCreationType tableCreationType, Map<String, ?> props, DatabaseSessionImpl session, ClassLoader classLoader) {
         SchemaManager mgr = new SchemaManager(session);
 
         // Set the create database schemas flag on the schema manager.
@@ -4852,7 +4860,7 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
      * INTERNAL:
      * Generate and write DDL from the persistence unit metadata to scripts.
      */
-    protected void writeMetadataDDLToScript(TableCreationType tableCreationType, Map props, DatabaseSessionImpl session, ClassLoader classLoader) {
+    protected void writeMetadataDDLToScript(TableCreationType tableCreationType, Map<String, ?> props, DatabaseSessionImpl session, ClassLoader classLoader) {
         SchemaManager mgr = new SchemaManager(session);
 
         // Set the create database schemas flag on the schema manager.
@@ -4860,6 +4868,32 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
         mgr.setCreateDatabaseSchemas(createSchemas != null && createSchemas.equalsIgnoreCase("true"));
 
         writeDDLToFiles(mgr, getConfigPropertyAsString(PersistenceUnitProperties.APP_LOCATION, props),  getConfigProperty(SCHEMA_GENERATION_SCRIPTS_CREATE_TARGET, props),  getConfigProperty(SCHEMA_GENERATION_SCRIPTS_DROP_TARGET, props), tableCreationType, props);
+    }
+
+    /**
+     * INTERNAL:
+     * Verify database schema against the persistence unit metadata.
+     *
+     * @param session current database session
+     * @param props persistence unit properties
+     * @throws PersistenceException when validation fails. {@link SchemaValidationException}
+     *         with failures description is stored as a cause.
+     */
+    private void verifySchema(DatabaseSessionImpl session, Map<String, ?> props) {
+        SchemaManager schemaManager = new SchemaManager(session);
+        ValidationFailure failures = new ValidationFailure();
+        String mode = getConfigPropertyAsString(PersistenceUnitProperties.SCHEMA_VALIDATION_MODE,
+                                                                    props,
+                                                                    PersistenceUnitProperties.SCHEMA_VALIDATION_MODE_SIMPLE)
+                .toLowerCase(Locale.ROOT);
+        boolean full = PersistenceUnitProperties.SCHEMA_VALIDATION_MODE_FULL.equals(mode);
+        if (!schemaManager.validateDefaultTables(failures, true, full)) {
+            throw new PersistenceException(
+                    ExceptionLocalization.buildMessage("schema_validation"),
+                    new SchemaValidationException(
+                            ExceptionLocalization.buildMessage("schema_validation_failed"),
+                            failures.result().toArray(new TableValidationException[0])));
+        }
     }
 
     /**
@@ -4889,48 +4923,46 @@ public class EntityManagerSetupImpl implements MetadataRefreshListener {
                     URLConnection connection = sourceURL.openConnection();
                     // Set to false to prevent locking of jar files on Windows. EclipseLink issue 249664
                     connection.setUseCaches(false);
-                    reader = new InputStreamReader(connection.getInputStream(), "UTF-8");
+                    reader = new InputStreamReader(connection.getInputStream(), StandardCharsets.UTF_8);
                 } else {
                     throw new PersistenceException(ExceptionLocalization.buildMessage("jpa21-ddl-invalid-source-script-type", new Object[]{ source , source.getClass()}));
                 }
 
-                if (reader != null) {
-                    StringBuffer sqlBuffer;
-                    int data = reader.read();
+                StringBuilder sqlBuffer;
+                int data = reader.read();
 
-                    // While there is still data to read, read line by line.
-                    while (data != -1) {
-                        sqlBuffer = new StringBuffer();
-                        char aChar = (char) data;
+                // While there is still data to read, read line by line.
+                while (data != -1) {
+                    sqlBuffer = new StringBuilder();
+                    char aChar = (char) data;
 
-                        // Read till the end of the line or maybe even file.
-                        while (aChar != '\n' && data != -1) {
-                            sqlBuffer.append(aChar);
+                    // Read till the end of the line or maybe even file.
+                    while (aChar != '\n' && data != -1) {
+                        sqlBuffer.append(aChar);
 
-                            // Read next character.
-                            data = reader.read();
-                            aChar = (char) data;
-                        }
-
-                        // Remove trailing and leading white space characters.
-                        String sqlString = sqlBuffer.toString().trim();
-
-                        // If the string isn't empty, then fire it.
-                        if ((! sqlString.equals("")) && (! sqlString.startsWith("#"))) {
-                            try {
-                                session.executeNonSelectingSQL(sqlString);
-                            } catch (DatabaseException e) {
-                                // Swallow any database exceptions as these could
-                                // be drop failures of a table that doesn't exist etc.
-                                // SQLExceptions will be thrown to the user.
-                            }
-                        }
-
+                        // Read next character.
                         data = reader.read();
+                        aChar = (char) data;
                     }
 
-                    reader.close();
+                    // Remove trailing and leading white space characters.
+                    String sqlString = sqlBuffer.toString().trim();
+
+                    // If the string isn't empty, then fire it.
+                    if ((!sqlString.isEmpty()) && (! sqlString.startsWith("#"))) {
+                        try {
+                            session.executeNonSelectingSQL(sqlString);
+                        } catch (DatabaseException e) {
+                            // Swallow any database exceptions as these could
+                            // be drop failures of a table that doesn't exist etc.
+                            // SQLExceptions will be thrown to the user.
+                        }
+                    }
+
+                    data = reader.read();
                 }
+
+                reader.close();
             } catch (IOException e) {
                 throw new PersistenceException(ExceptionLocalization.buildMessage("jpa21-ddl-source-script-io-exception", new Object[]{source}), e);
             } finally {

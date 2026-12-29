@@ -79,7 +79,6 @@ public class ClassWeaver extends ClassVisitor {
     public static final String FETCHGROUP_SHORT_SIGNATURE = "org/eclipse/persistence/queries/FetchGroup";
     public static final String FETCHGROUP_SIGNATURE = "Lorg/eclipse/persistence/queries/FetchGroup;";
     public static final String SESSION_SIGNATURE = "Lorg/eclipse/persistence/sessions/Session;";
-    public static final String ENTITY_MANAGER_IMPL_SHORT_SIGNATURE = "org/eclipse/persistence/internal/jpa/EntityManagerImpl";
     public static final String PBOOLEAN_SIGNATURE = "Z";
     public static final String LONG_SIGNATURE = "J";
 
@@ -96,6 +95,9 @@ public class ClassWeaver extends ClassVisitor {
     // Transient
     public static final String JPA_TRANSIENT_DESCRIPTION = "Ljakarta/persistence/Transient;";
     public static final String XML_TRANSIENT_DESCRIPTION = "Ljakarta/xml/bind/annotation/XmlTransient;";
+
+    // Jakarta Persistence API
+    public static final String JPA_ENTITY_NOT_FOUND_EXCEPTION_SHORT_SIGNATURE = "jakarta/persistence/EntityNotFoundException";
 
     public static final String PERSISTENCE_SET = Helper.PERSISTENCE_SET;
     public static final String PERSISTENCE_GET = Helper.PERSISTENCE_GET;
@@ -126,7 +128,7 @@ public class ClassWeaver extends ClassVisitor {
     public boolean weavedFetchGroups = false;
     public boolean weavedRest = false;
 //code added {eclipselink-full-dynamic patch}
-    // Some eclipselink-full-dynamic base classes (org.eclipselink-full-dynamic.core.eclipselink hierarchy) hand-declare a
+    // Some eclipselink-full-dynamic base classes hand-declare a
     // <init>(PersistenceObject) constructor to support EclipseLink's dynamic-entity mechanism
     // (DynamicEntityImpl), independently of JPA weaving. addPersistenceNew() below must not
     // regenerate a duplicate — see the guard there.
@@ -345,7 +347,7 @@ public class ClassWeaver extends ClassVisitor {
      * Add a method that allows us to lazily initialize a valueholder we have
      * woven in This allows us to avoid initializing valueholders in the
      * constructor.
-     *
+     * <p>
      * protected void _persistence_initialize_attribute_vh(){
      * if(_persistence_attribute_vh == null){ _persistence_attribute_vh = new
      * ValueHolder(this.attribute); // or new ValueHolder() if property access.
@@ -394,7 +396,7 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Add a get method for the newly added valueholder. Adds a method of the
      * following form:
-     *
+     * <p>
      * public WeavedAttributeValueHolderInterface _persistence_getfoo_vh(){
      * _persistence_initialize_attributeName_vh(); if
      * (_persistence_vh.isCoordinatedWithProperty() ||
@@ -466,7 +468,7 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Add a set method for the newly added ValueHolder. Adds a method of this
      * form:
-     *
+     * <p>
      * public void _persistence_setfoo_vh(WeavedAttributeValueHolderInterface
      * valueholderinterface){ _persistence_foo_vh = valueholderinterface; if
      * (valueholderinterface.isInstantiated()){ Object object = getFoo(); Object
@@ -549,7 +551,7 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Adds a convenience method used to replace a PUTFIELD when field access is
      * used. The method follows the following form:
-     *
+     * <p>
      * public void _persistence_set_variableName((VariableClas) argument) {
      * _persistence_checkFetchedForSet("variableName");
      * _persistence_initialize_variableName_vh();
@@ -605,32 +607,22 @@ public class ClassWeaver extends ClassVisitor {
             // e.g. if it is an integer: Integer.valueOf(attribute)
             // This is the first part of the wrapping
             String wrapper = ClassWeaver.wrapperFor(attributeDetails.getReferenceClassType().getSort());
-            if (wrapper != null) {
-                cv_set.visitTypeInsn(Opcodes.NEW, wrapper);
-                cv_set.visitInsn(Opcodes.DUP);
-            }
-
             // load the method argument
             cv_set.visitVarInsn(Opcodes.ALOAD, 0);
             cv_set.visitFieldInsn(Opcodes.GETFIELD, classDetails.getClassName(), attribute, attributeDetails.getReferenceClassType().getDescriptor());
 
             if (wrapper != null) {
-                // invoke the constructor for wrapping
-                // e.g. Integer.valueOf(variableName)
-                cv_set.visitMethodInsn(Opcodes.INVOKESPECIAL, wrapper, "<init>", "(" + attributeDetails.getReferenceClassType().getDescriptor() + ")V", false);
-
-                // wrap the method argument
-                // e.g. Integer.valueOf(argument)
-                cv_set.visitTypeInsn(Opcodes.NEW, wrapper);
-                cv_set.visitInsn(Opcodes.DUP);
+                //convert from global field e.g. Integer.valueOf(this.intField)
+                cv_set.visitMethodInsn(Opcodes.INVOKESTATIC, wrapper, "valueOf", "(" + attributeDetails.getReferenceClassType().getDescriptor() + ")L" + wrapper + ";", false);
+                //convert from method argument e.g. Integer.valueOf(var1)
                 cv_set.visitVarInsn(opcode, 1);
-                cv_set.visitMethodInsn(Opcodes.INVOKESPECIAL, wrapper, "<init>", "(" + attributeDetails.getReferenceClassType().getDescriptor() + ")V", false);
+                cv_set.visitMethodInsn(Opcodes.INVOKESTATIC, wrapper, "valueOf", "(" + attributeDetails.getReferenceClassType().getDescriptor() + ")L" + wrapper + ";", false);
             } else {
                 // if we are not wrapping the argument, just load it
                 cv_set.visitVarInsn(Opcodes.ALOAD, 1);
             }
-            // _persistence_propertyChange("variableName", variableName,
-            // argument);
+            // _persistence_propertyChange("variableName", variableName, argument);
+            //e.g.  this._persistence_propertyChange("intField", Integer.valueOf(this.intField), Integer.valueOf(var1));
             cv_set.visitMethodInsn(Opcodes.INVOKEVIRTUAL, classDetails.getClassName(), "_persistence_propertyChange", "(Ljava/lang/String;Ljava/lang/Object;Ljava/lang/Object;)V", false);
         } else {
             if (attributeDetails.weaveValueHolders()) {
@@ -676,7 +668,7 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Adds a convenience method used to replace a GETFIELD when field access is
      * used. The method follows the following form:
-     *
+     * <p>
      * public (VariableClass) _persistence_get_variableName() {
      * _persistence_checkFetched("variableName");
      * _persistence_initialize_variableName_vh(); this.variableName =
@@ -730,7 +722,7 @@ public class ClassWeaver extends ClassVisitor {
      * Add a variable of type Object to the class. When this method has been
      * run, the class will contain a variable declarations similar to the
      * following:
-     *
+     * <p>
      * private Object _persistence_primaryKey;
      */
     public void addPersistenceEntityVariables() {
@@ -741,7 +733,7 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Add an internal post clone method. This will clone value holders to avoid
      * change original/clone to effect the other.
-     *
+     * <p>
      * public Object _persistence_post_clone() { this._attribute_vh =
      * this._attribute_vh.clone(); ... this._persistence_listener = null; return
      * this; }
@@ -881,17 +873,41 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Add an internal shallow clone method. This can be used to optimize uow
      * cloning.
-     *
+     * <p>
      * public Object _persistence_shallow_clone() { return super.clone(); }
      */
     public void addShallowClone(ClassDetails classDetails) {
         // create the _persistence_shallow_clone() method
         MethodVisitor cv_clone = cv.visitMethod(Opcodes.ACC_PUBLIC, "_persistence_shallow_clone", "()Ljava/lang/Object;", null, null);
 
+        Label l0 = ASMFactory.createLabel();
+        Label l1 = ASMFactory.createLabel();
+        Label l2 = ASMFactory.createLabel();
+        // try {
+        cv_clone.visitTryCatchBlock(l0, l1, l2, "java/lang/CloneNotSupportedException");
+        cv_clone.visitLabel(l0);
         // return super.clone();
         cv_clone.visitVarInsn(Opcodes.ALOAD, 0);
-        cv_clone.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "clone", "()Ljava/lang/Object;", false);
-
+        cv_clone.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "clone", "()" + OBJECT_SIGNATURE, false);
+        // } catch (CloneNotSupportedException e) {
+        cv_clone.visitLabel(l1);
+        cv_clone.visitInsn(Opcodes.ARETURN);
+        cv_clone.visitLabel(l2);
+        cv_clone.visitFrame(Opcodes.F_SAME1, 0, null, 1, new Object[]{"java/lang/CloneNotSupportedException"});
+        cv_clone.visitVarInsn(Opcodes.ASTORE, 1);
+        // throw new InternalError(e);
+        Label l3 = ASMFactory.createLabel();
+        cv_clone.visitLabel(l3);
+        cv_clone.visitTypeInsn(Opcodes.NEW, "java/lang/InternalError");
+        cv_clone.visitInsn(Opcodes.DUP);
+        cv_clone.visitVarInsn(Opcodes.ALOAD, 1);
+        cv_clone.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/InternalError", "<init>", "(Ljava/lang/Throwable;)V", false);
+        cv_clone.visitInsn(Opcodes.ATHROW);
+        Label l4 = ASMFactory.createLabel();
+        cv_clone.visitLabel(l4);
+        cv_clone.visitLocalVariable("e", "Ljava/lang/CloneNotSupportedException;", null, l3, l4, 1);
+        cv_clone.visitLocalVariable("this", "L" + classDetails.getClassName() + ";", null, l0, l4, 0);
+        // Method end - implicit return
         cv_clone.visitInsn(Opcodes.ARETURN);
         cv_clone.visitMaxs(0, 0);
     }
@@ -899,10 +915,10 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Add an internal empty constructor, and new method. This is used to avoid
      * unnecessary initialization and avoid reflection.
-     *
+     * <p>
      * public void _persistence_new(PersistenceObject factory) { return new
      * ClassType(factory); }
-     *
+     * <p>
      * public ClassType(PersistenceObject factory) { super(); }
      */
     public void addPersistenceNew(ClassDetails classDetails) {
@@ -926,7 +942,7 @@ public class ClassWeaver extends ClassVisitor {
 
 //code added {eclipselink-full-dynamic patch}
         // Skip generating a duplicate <init>(PersistenceObject) — this class already declares
-        // one in source (e.g. the eclipselink-full-dynamic dynamic-entity hierarchy); _persistence_new() above
+        // one in source ; _persistence_new() above
         // still resolves correctly against that existing constructor via INVOKESPECIAL.
         if (this.hasExistingPersistenceObjectConstructor) {
             return;
@@ -953,11 +969,11 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Add an internal generic get and set method. This is used to avoid
      * reflection.
-     *
+     * <p>
      * public Object _persistence_get(String attribute) { if (attribute ==
      * "address") { return this.address; } if (attribute == "city") { return
      * this.city; } return null; }
-     *
+     * <p>
      * public void _persistence_set(int index, Object value) { if (attribute ==
      * "address") { this.address = (String)value; } else if (attribute ==
      * "city") { this.city = (String)city; } }
@@ -1054,7 +1070,7 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Adds get/set method for PersistenceEntity interface. This adds the
      * following methods:
-     *
+     * <p>
      * public Object _persistence_getId() { return _persistence_primaryKey; }
      * public void _persistence_setId(Object primaryKey) {
      * this._persistence_primaryKey = primaryKey; }
@@ -1091,7 +1107,7 @@ public class ClassWeaver extends ClassVisitor {
      * Add a variable of type FetchGroup, Session to the class. When this method
      * has been run, the class will contain a variable declarations similar to
      * the following:
-     *
+     * <p>
      * private FetchGroup _persistence_fetchGroup; private boolean
      * _persistence_shouldRefreshFetchGroup; private Session
      * _persistence_session;
@@ -1115,35 +1131,39 @@ public class ClassWeaver extends ClassVisitor {
     /**
      * Adds get/set method for FetchGroupTracker interface. This adds the
      * following methods:
-     *
+     * <p>
      * public Session _persistence_getSession() { return _persistence_session; }
      * public void _persistence_setSession(Session session) {
      * this._persistence_session = session; }
-     *
+     * <p>
      * public FetchGroup _persistence_getFetchGroup() { return
      * _persistence_fetchGroup; } public void
      * _persistence_setFetchGroup(FetchGroup fetchGroup) {
      * this._persistence_fetchGroup = fetchGroup; }
-     *
+     * <p>
      * public boolean _persistence_shouldRefreshFetchGroup() { return
      * _persistence_shouldRefreshFetchGroup; } public void
      * _persistence_setShouldRefreshFetchGroup(boolean shouldRefreshFetchGroup)
      * { this._persistence_shouldRefreshFetchGroup = shouldRefreshFetchGroup; }
-     *
+     * <p>
      * public void _persistence_resetFetchGroup() { }
-     *
+     * <p>
      * public void _persistence_isAttributeFetched(String attribute) { return
      * this._persistence_fetchGroup == null ||
      * _persistence_fetchGroup.containsAttribute(attribute); }
-     *
+     * <p>
      * public void _persistence_checkFetched(String attribute) { if
-     * (this._persistence_fetchGroup != null) {
-     * EntityManagerImpl.processUnfetchedAttribute(this, attribute); } }
-     *
+     * (!this._persistence_isAttributeFetched(var1)) {
+     * String var2 = this._persistence_getFetchGroup().onUnfetchedAttribute(this, var1);
+     * if (var2 != null) {
+     * throw new EntityNotFoundException(var2);}}}
+     * <p>
      *
      * public void _persistence_checkSetFetched(String attribute) { if
-     * (this._persistence_fetchGroup != null) {
-     * EntityManagerImpl.processUnfetchedAttributeForSet(this, attribute); } }
+     * if (!this._persistence_isAttributeFetched(var1)) {
+     * String var2 = this._persistence_getFetchGroup().onUnfetchedAttributeForSet(this, var1);
+     * if (var2 != null) {
+     * throw new EntityNotFoundException(var2);}}}
      */
     public void addFetchGroupMethods(ClassDetails classDetails) {
         MethodVisitor cv_getSession = cv.visitMethod(Opcodes.ACC_PUBLIC, "_persistence_getSession", "()" + SESSION_SIGNATURE, null, null);
@@ -1210,33 +1230,68 @@ public class ClassWeaver extends ClassVisitor {
         cv_isAttributeFetched.visitInsn(Opcodes.IRETURN);
         cv_isAttributeFetched.visitMaxs(0, 0);
 
-        MethodVisitor cv_checkFetched = cv.visitMethod(Opcodes.ACC_PUBLIC, "_persistence_checkFetched", "(Ljava/lang/String;)V", null, null);
-        cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 0);
-        cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 1);
-        cv_checkFetched.visitMethodInsn(Opcodes.INVOKEVIRTUAL, classDetails.getClassName(), "_persistence_isAttributeFetched", "(Ljava/lang/String;)Z", false);
-        gotoReturn = ASMFactory.createLabel();
-        cv_checkFetched.visitJumpInsn(Opcodes.IFNE, gotoReturn);
-        cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 0);
-        cv_checkFetched.visitTypeInsn(Opcodes.CHECKCAST, FETCHGROUP_TRACKER_SHORT_SIGNATURE);
-        cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 1);
-        cv_checkFetched.visitMethodInsn(Opcodes.INVOKESTATIC, ENTITY_MANAGER_IMPL_SHORT_SIGNATURE, "processUnfetchedAttribute", "(" + FETCHGROUP_TRACKER_SIGNATURE + "Ljava/lang/String;)V", false);
-        cv_checkFetched.visitLabel(gotoReturn);
-        cv_checkFetched.visitInsn(Opcodes.RETURN);
-        cv_checkFetched.visitMaxs(0, 0);
+        MethodVisitor cv_checkFetched = cv.visitMethod(Opcodes.ACC_PUBLIC, "_persistence_checkFetched", "(" + STRING_SIGNATURE + ")V", null, null); {
+            Label l0 = ASMFactory.createLabel();
+            cv_checkFetched.visitLabel(l0);
+            // if (!this._persistence_isAttributeFetched(attributeName)) {
+            cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 0);
+            cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 1);
+            cv_checkFetched.visitMethodInsn(Opcodes.INVOKEVIRTUAL, classDetails.getClassName(), "_persistence_isAttributeFetched", "(" + STRING_SIGNATURE + ")Z", false);
+            Label l1 = ASMFactory.createLabel();
+            cv_checkFetched.visitJumpInsn(Opcodes.IFNE, l1);
+            // String errorMsg = _persistence_getFetchGroup().
+            cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 0);
+            cv_checkFetched.visitMethodInsn(Opcodes.INVOKEVIRTUAL, classDetails.getClassName(), "_persistence_getFetchGroup", "()" + FETCHGROUP_SIGNATURE, false);
+            // .onUnfetchedAttribute(entity, attributeName);
+            cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 0);
+            cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 1);
+            cv_checkFetched.visitMethodInsn(Opcodes.INVOKEVIRTUAL, FETCHGROUP_SHORT_SIGNATURE, "onUnfetchedAttribute", "(" + FETCHGROUP_TRACKER_SIGNATURE + STRING_SIGNATURE + ")" + STRING_SIGNATURE, false);
+            cv_checkFetched.visitVarInsn(Opcodes.ASTORE, 2);
+            cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 2);
+            cv_checkFetched.visitJumpInsn(Opcodes.IFNULL, l1);
+            // throw new EntityNotFoundException(errorMsg);
+            cv_checkFetched.visitTypeInsn(Opcodes.NEW, JPA_ENTITY_NOT_FOUND_EXCEPTION_SHORT_SIGNATURE);
+            cv_checkFetched.visitInsn(Opcodes.DUP);
+            cv_checkFetched.visitVarInsn(Opcodes.ALOAD, 2);
+            cv_checkFetched.visitMethodInsn(Opcodes.INVOKESPECIAL, JPA_ENTITY_NOT_FOUND_EXCEPTION_SHORT_SIGNATURE, "<init>", "(" + STRING_SIGNATURE + ")V", false);
+            cv_checkFetched.visitInsn(Opcodes.ATHROW);
+            cv_checkFetched.visitLabel(l1);
+            cv_checkFetched.visitFrame(Opcodes.F_APPEND, 1, new Object[]{"java/lang/String"}, 0, null);
+            cv_checkFetched.visitInsn(Opcodes.RETURN);
+            cv_checkFetched.visitMaxs(0, 0);
+        }
 
-        MethodVisitor cv_checkFetchedForSet = cv.visitMethod(Opcodes.ACC_PUBLIC, "_persistence_checkFetchedForSet", "(Ljava/lang/String;)V", null, null);
-        cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 0);
-        cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 1);
-        cv_checkFetchedForSet.visitMethodInsn(Opcodes.INVOKEVIRTUAL, classDetails.getClassName(), "_persistence_isAttributeFetched", "(Ljava/lang/String;)Z", false);
-        gotoReturn = ASMFactory.createLabel();
-        cv_checkFetchedForSet.visitJumpInsn(Opcodes.IFNE, gotoReturn);
-        cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 0);
-        cv_checkFetchedForSet.visitTypeInsn(Opcodes.CHECKCAST, FETCHGROUP_TRACKER_SHORT_SIGNATURE);
-        cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 1);
-        cv_checkFetchedForSet.visitMethodInsn(Opcodes.INVOKESTATIC, ENTITY_MANAGER_IMPL_SHORT_SIGNATURE, "processUnfetchedAttributeForSet", "(" + FETCHGROUP_TRACKER_SIGNATURE + "Ljava/lang/String;)V", false);
-        cv_checkFetchedForSet.visitLabel(gotoReturn);
-        cv_checkFetchedForSet.visitInsn(Opcodes.RETURN);
-        cv_checkFetchedForSet.visitMaxs(0, 0);
+        MethodVisitor cv_checkFetchedForSet = cv.visitMethod(Opcodes.ACC_PUBLIC, "_persistence_checkFetchedForSet", "(" + STRING_SIGNATURE + ")V", null, null);
+        {
+            Label l0 = ASMFactory.createLabel();
+            cv_checkFetchedForSet.visitLabel(l0);
+            // if (!this._persistence_isAttributeFetched(attributeName)) {
+            cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 0);
+            cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 1);
+            cv_checkFetchedForSet.visitMethodInsn(Opcodes.INVOKEVIRTUAL, classDetails.getClassName(), "_persistence_isAttributeFetched", "(" + STRING_SIGNATURE + ")Z", false);
+            Label l1 = ASMFactory.createLabel();
+            cv_checkFetchedForSet.visitJumpInsn(Opcodes.IFNE, l1);
+            // String errorMsg = _persistence_getFetchGroup().
+            cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 0);
+            cv_checkFetchedForSet.visitMethodInsn(Opcodes.INVOKEVIRTUAL, classDetails.getClassName(), "_persistence_getFetchGroup", "()" + FETCHGROUP_SIGNATURE, false);
+            // .onUnfetchedAttribute(entity, attributeName);
+            cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 0);
+            cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 1);
+            cv_checkFetchedForSet.visitMethodInsn(Opcodes.INVOKEVIRTUAL, FETCHGROUP_SHORT_SIGNATURE, "onUnfetchedAttributeForSet", "(" + FETCHGROUP_TRACKER_SIGNATURE + STRING_SIGNATURE + ")" + STRING_SIGNATURE, false);
+            cv_checkFetchedForSet.visitVarInsn(Opcodes.ASTORE, 2);
+            cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 2);
+            cv_checkFetchedForSet.visitJumpInsn(Opcodes.IFNULL, l1);
+            // throw new EntityNotFoundException(errorMsg);
+            cv_checkFetchedForSet.visitTypeInsn(Opcodes.NEW, JPA_ENTITY_NOT_FOUND_EXCEPTION_SHORT_SIGNATURE);
+            cv_checkFetchedForSet.visitInsn(Opcodes.DUP);
+            cv_checkFetchedForSet.visitVarInsn(Opcodes.ALOAD, 2);
+            cv_checkFetchedForSet.visitMethodInsn(Opcodes.INVOKESPECIAL, JPA_ENTITY_NOT_FOUND_EXCEPTION_SHORT_SIGNATURE, "<init>", "(" + STRING_SIGNATURE + ")V", false);
+            cv_checkFetchedForSet.visitInsn(Opcodes.ATHROW);
+            cv_checkFetchedForSet.visitLabel(l1);
+            cv_checkFetchedForSet.visitFrame(Opcodes.F_APPEND, 1, new Object[]{"java/lang/String"}, 0, null);
+            cv_checkFetchedForSet.visitInsn(Opcodes.RETURN);
+            cv_checkFetchedForSet.visitMaxs(0, 0);
+        }
     }
 
     /**
@@ -1247,146 +1302,149 @@ public class ClassWeaver extends ClassVisitor {
      */
     @Override
     public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
-        boolean weaveCloneable = true;
-        // To prevent 'double' weaving: scan for PersistenceWeaved interface.
-        for (int index = 0; index < interfaces.length; index++) {
-            String existingInterface = interfaces[index];
-            if (PERSISTENCE_WEAVED_SHORT_SIGNATURE.equals(existingInterface)) {
-                this.alreadyWeaved = true;
-                super.visitSuper(version, access, name, signature, superName, interfaces);
-                return;
-            } else if (CT_SHORT_SIGNATURE.equals(existingInterface)) {
-                // Disable weaving of change tracking if already implemented
-                // (such as by user).
-                classDetails.setShouldWeaveChangeTracking(false);
-            } else if (CLONEABLE_SHORT_SIGNATURE.equals(existingInterface)) {
-                weaveCloneable = false;
+        //As Records are immutable weaving does not make sense.
+        if (!"java/lang/Record".equals(superName)) {
+            boolean weaveCloneable = true;
+            // To prevent 'double' weaving: scan for PersistenceWeaved interface.
+            for (int index = 0; index < interfaces.length; index++) {
+                String existingInterface = interfaces[index];
+                if (PERSISTENCE_WEAVED_SHORT_SIGNATURE.equals(existingInterface)) {
+                    this.alreadyWeaved = true;
+                    super.visitSuper(version, access, name, signature, superName, interfaces);
+                    return;
+                } else if (CT_SHORT_SIGNATURE.equals(existingInterface)) {
+                    // Disable weaving of change tracking if already implemented
+                    // (such as by user).
+                    classDetails.setShouldWeaveChangeTracking(false);
+                } else if (CLONEABLE_SHORT_SIGNATURE.equals(existingInterface)) {
+                    weaveCloneable = false;
+                }
             }
-        }
-        int newInterfacesLength = interfaces.length;
-        // Cloneable
-        int cloneableIndex = 0;
-        weaveCloneable = classDetails.shouldWeaveInternal() && weaveCloneable && (classDetails.getSuperClassDetails() == null);
-        if (weaveCloneable) {
-            cloneableIndex = newInterfacesLength;
-            newInterfacesLength++;
-        }
-        // PersistenceWeaved
-        int persistenceWeavedIndex = newInterfacesLength;
-        newInterfacesLength++;
-        // PersistenceEntity
-        int persistenceEntityIndex = 0;
-        boolean persistenceEntity = classDetails.shouldWeaveInternal() && (classDetails.getSuperClassDetails() == null) && (!classDetails.isEmbedable());
-        if (persistenceEntity) {
-            persistenceEntityIndex = newInterfacesLength;
-            newInterfacesLength++;
-        }
-        // PersistenceObject
-        int persistenceObjectIndex = 0;
-        boolean persistenceObject = classDetails.shouldWeaveInternal();
-        if (persistenceObject) {
-            persistenceObjectIndex = newInterfacesLength;
-            newInterfacesLength++;
-        }
-        // FetchGroupTracker
-        int fetchGroupTrackerIndex = 0;
-        boolean fetchGroupTracker = classDetails.shouldWeaveFetchGroups() && (classDetails.getSuperClassDetails() == null);
-        if (fetchGroupTracker) {
-            fetchGroupTrackerIndex = newInterfacesLength;
-            newInterfacesLength++;
-        }
-        int persistenceWeavedFetchGroupsIndex = 0;
-        if (classDetails.shouldWeaveFetchGroups()) {
-            persistenceWeavedFetchGroupsIndex = newInterfacesLength;
-            newInterfacesLength++;
-        }
-        // PersistenceWeavedLazy
-        int persistenceWeavedLazyIndex = 0;
-        if (classDetails.shouldWeaveValueHolders()) {
-            persistenceWeavedLazyIndex = newInterfacesLength;
-            newInterfacesLength++;
-        }
-
-        // ChangeTracker
-        boolean changeTracker = !classDetails.doesSuperclassWeaveChangeTracking() && classDetails.shouldWeaveChangeTracking();
-        int persistenceWeavedChangeTrackingIndex = 0;
-        int changeTrackerIndex = 0;
-        if (changeTracker) {
-            changeTrackerIndex = newInterfacesLength;
-            newInterfacesLength++;
-        }
-        if (classDetails.shouldWeaveChangeTracking()) {
-            persistenceWeavedChangeTrackingIndex = newInterfacesLength;
-            newInterfacesLength++;
-        }
-
-        int persistenceWeavedRestIndex = 0;
-        boolean weaveRest = classDetails.shouldWeaveREST() && classDetails.getSuperClassDetails() == null;
-        if (weaveRest) {
-            persistenceWeavedRestIndex = newInterfacesLength;
-            newInterfacesLength++;
-        }
-
-        String[] newInterfaces = new String[newInterfacesLength];
-        System.arraycopy(interfaces, 0, newInterfaces, 0, interfaces.length);
-        // Add 'marker'
-        // org.eclipse.persistence.internal.weaving.PersistenceWeaved interface.
-        newInterfaces[persistenceWeavedIndex] = PERSISTENCE_WEAVED_SHORT_SIGNATURE;
-        weaved = true;
-        // Add Cloneable interface.
-        if (weaveCloneable) {
-            newInterfaces[cloneableIndex] = CLONEABLE_SHORT_SIGNATURE;
-        }
-        // Add org.eclipse.persistence.internal.descriptors.PersistenceEntity
-        // interface.
-        if (persistenceEntity) {
-            newInterfaces[persistenceEntityIndex] = PERSISTENCE_ENTITY_SHORT_SIGNATURE;
-        }
-        // Add org.eclipse.persistence.internal.descriptors.PersistenceObject
-        // interface.
-        if (persistenceObject) {
-            newInterfaces[persistenceObjectIndex] = PERSISTENCE_OBJECT_SHORT_SIGNATURE;
-        }
-        // Add org.eclipse.persistence.queries.FetchGroupTracker interface.
-        if (fetchGroupTracker) {
-            newInterfaces[fetchGroupTrackerIndex] = FETCHGROUP_TRACKER_SHORT_SIGNATURE;
-        }
-        if (classDetails.shouldWeaveFetchGroups()) {
-            newInterfaces[persistenceWeavedFetchGroupsIndex] = WEAVED_FETCHGROUPS_SHORT_SIGNATURE;
-        }
-        // Add marker interface for LAZY.
-        if (classDetails.shouldWeaveValueHolders()) {
-            newInterfaces[persistenceWeavedLazyIndex] = TW_LAZY_SHORT_SIGNATURE;
-        }
-        // Add marker interface and change tracker interface for change
-        // tracking.
-        if (changeTracker) {
-            newInterfaces[changeTrackerIndex] = CT_SHORT_SIGNATURE;
-        }
-        if (classDetails.shouldWeaveChangeTracking()) {
-            newInterfaces[persistenceWeavedChangeTrackingIndex] = TW_CT_SHORT_SIGNATURE;
-        }
-
-        if (weaveRest) {
-            newInterfaces[persistenceWeavedRestIndex] = WEAVED_REST_LAZY_SHORT_SIGNATURE;
-        }
-
-        String newSignature = null;
-        // fix the signature to include any new methods we weave
-        if (signature != null) {
-            StringBuffer newSignatureBuf = new StringBuffer();
-            newSignatureBuf.append(signature);
-
-            for (int i = interfaces.length; i < newInterfaces.length; i++) {
-                newSignatureBuf.append("L" + newInterfaces[i] + ";");
+            int newInterfacesLength = interfaces.length;
+            // Cloneable
+            int cloneableIndex = 0;
+            weaveCloneable = classDetails.shouldWeaveInternal() && weaveCloneable && (classDetails.getSuperClassDetails() == null);
+            if (weaveCloneable) {
+                cloneableIndex = newInterfacesLength;
+                newInterfacesLength++;
             }
-            newSignature = newSignatureBuf.toString();
-        }
+            // PersistenceWeaved
+            int persistenceWeavedIndex = newInterfacesLength;
+            newInterfacesLength++;
+            // PersistenceEntity
+            int persistenceEntityIndex = 0;
+            boolean persistenceEntity = classDetails.shouldWeaveInternal() && (classDetails.getSuperClassDetails() == null) && (!classDetails.isEmbedable());
+            if (persistenceEntity) {
+                persistenceEntityIndex = newInterfacesLength;
+                newInterfacesLength++;
+            }
+            // PersistenceObject
+            int persistenceObjectIndex = 0;
+            boolean persistenceObject = classDetails.shouldWeaveInternal();
+            if (persistenceObject) {
+                persistenceObjectIndex = newInterfacesLength;
+                newInterfacesLength++;
+            }
+            // FetchGroupTracker
+            int fetchGroupTrackerIndex = 0;
+            boolean fetchGroupTracker = classDetails.shouldWeaveFetchGroups() && (classDetails.getSuperClassDetails() == null);
+            if (fetchGroupTracker) {
+                fetchGroupTrackerIndex = newInterfacesLength;
+                newInterfacesLength++;
+            }
+            int persistenceWeavedFetchGroupsIndex = 0;
+            if (classDetails.shouldWeaveFetchGroups()) {
+                persistenceWeavedFetchGroupsIndex = newInterfacesLength;
+                newInterfacesLength++;
+            }
+            // PersistenceWeavedLazy
+            int persistenceWeavedLazyIndex = 0;
+            if (classDetails.shouldWeaveValueHolders()) {
+                persistenceWeavedLazyIndex = newInterfacesLength;
+                newInterfacesLength++;
+            }
 
-        if (cw != null) {
-            cv = cw;
+            // ChangeTracker
+            boolean changeTracker = !classDetails.doesSuperclassWeaveChangeTracking() && classDetails.shouldWeaveChangeTracking();
+            int persistenceWeavedChangeTrackingIndex = 0;
+            int changeTrackerIndex = 0;
+            if (changeTracker) {
+                changeTrackerIndex = newInterfacesLength;
+                newInterfacesLength++;
+            }
+            if (classDetails.shouldWeaveChangeTracking()) {
+                persistenceWeavedChangeTrackingIndex = newInterfacesLength;
+                newInterfacesLength++;
+            }
+
+            int persistenceWeavedRestIndex = 0;
+            boolean weaveRest = classDetails.shouldWeaveREST() && classDetails.getSuperClassDetails() == null;
+            if (weaveRest) {
+                persistenceWeavedRestIndex = newInterfacesLength;
+                newInterfacesLength++;
+            }
+
+            String[] newInterfaces = new String[newInterfacesLength];
+            System.arraycopy(interfaces, 0, newInterfaces, 0, interfaces.length);
+            // Add 'marker'
+            // org.eclipse.persistence.internal.weaving.PersistenceWeaved interface.
+            newInterfaces[persistenceWeavedIndex] = PERSISTENCE_WEAVED_SHORT_SIGNATURE;
+            weaved = true;
+            // Add Cloneable interface.
+            if (weaveCloneable) {
+                newInterfaces[cloneableIndex] = CLONEABLE_SHORT_SIGNATURE;
+            }
+            // Add org.eclipse.persistence.internal.descriptors.PersistenceEntity
+            // interface.
+            if (persistenceEntity) {
+                newInterfaces[persistenceEntityIndex] = PERSISTENCE_ENTITY_SHORT_SIGNATURE;
+            }
+            // Add org.eclipse.persistence.internal.descriptors.PersistenceObject
+            // interface.
+            if (persistenceObject) {
+                newInterfaces[persistenceObjectIndex] = PERSISTENCE_OBJECT_SHORT_SIGNATURE;
+            }
+            // Add org.eclipse.persistence.queries.FetchGroupTracker interface.
+            if (fetchGroupTracker) {
+                newInterfaces[fetchGroupTrackerIndex] = FETCHGROUP_TRACKER_SHORT_SIGNATURE;
+            }
+            if (classDetails.shouldWeaveFetchGroups()) {
+                newInterfaces[persistenceWeavedFetchGroupsIndex] = WEAVED_FETCHGROUPS_SHORT_SIGNATURE;
+            }
+            // Add marker interface for LAZY.
+            if (classDetails.shouldWeaveValueHolders()) {
+                newInterfaces[persistenceWeavedLazyIndex] = TW_LAZY_SHORT_SIGNATURE;
+            }
+            // Add marker interface and change tracker interface for change
+            // tracking.
+            if (changeTracker) {
+                newInterfaces[changeTrackerIndex] = CT_SHORT_SIGNATURE;
+            }
+            if (classDetails.shouldWeaveChangeTracking()) {
+                newInterfaces[persistenceWeavedChangeTrackingIndex] = TW_CT_SHORT_SIGNATURE;
+            }
+
+            if (weaveRest) {
+                newInterfaces[persistenceWeavedRestIndex] = WEAVED_REST_LAZY_SHORT_SIGNATURE;
+            }
+
+            String newSignature = null;
+            // fix the signature to include any new methods we weave
+            if (signature != null) {
+                StringBuilder newSignatureBuf = new StringBuilder();
+                newSignatureBuf.append(signature);
+
+                for (int i = interfaces.length; i < newInterfaces.length; i++) {
+                    newSignatureBuf.append("L" + newInterfaces[i] + ";");
+                }
+                newSignature = newSignatureBuf.toString();
+            }
+
+            if (cw != null) {
+                cv = cw;
+            }
+            cv.visit(version, access, name, newSignature, superName, newInterfaces);
         }
-        cv.visit(version, access, name, newSignature, superName, newInterfaces);
     }
 
     /**
@@ -1403,8 +1461,8 @@ public class ClassWeaver extends ClassVisitor {
                 mv = new MethodWeaver(this, methodName, desc, mv);
 //code added {eclipselink-full-dynamic patch}
             } else if ("<init>".equals(methodName) && ("(" + PERSISTENCE_OBJECT_SIGNATURE + ")V").equals(desc)) {
-                // A <init>(PersistenceObject) constructor is already declared in source (e.g. the
-                // eclipselink-full-dynamic dynamic-entity hierarchy) — addPersistenceNew() must not generate a
+                // A <init>(PersistenceObject) constructor is already declared in source
+                // addPersistenceNew() must not generate a
                 // duplicate for this class.
                 hasExistingPersistenceObjectConstructor = true;
 //end code added {eclipselink-full-dynamic patch}

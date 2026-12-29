@@ -1,6 +1,6 @@
 # eclipselink-full-dynamic
 
-**`eclipselink-full-dynamic`** is a standalone, production-ready extension and distribution of **EclipseLink 4.0.9 (Jakarta Persistence 3.1)** designed for **fully dynamic and hybrid (static & dynamic) JPA data modeling**.
+**`eclipselink-full-dynamic`** is a standalone, production-ready extension and distribution of **EclipseLink 5.0.2 (Jakarta Persistence 3.2)** designed for **fully dynamic and hybrid (static & dynamic) JPA data modeling**.
 
 It enables applications to define, query, persist, and mutate relational entities entirely at runtime without requiring pre-compiled Java classes or static `.class` bytecode artifacts on disk, while offering full interoperability with traditional static JPA entities.
 
@@ -36,20 +36,28 @@ Standard JPA implementations typically require statically compiled `@Entity` cla
 7. **Runtime Performance & Weaving Optimizations**:
    - Built-in bytecode weaving patches ensuring `DynamicEntityImpl` objects maintain proper identity, change tracking, and relationship caching without classloader conflicts.
 
+8. **Commit Robustness**:
+   - A change set without an id yet no longer fails the commit in the write-lock diagnostics (backport of eclipse-ee4j/eclipselink#2943).
+   - The database transaction is rolled back even when releasing the write locks fails, so no connection returns to the pool idle in transaction.
+
+9. **Optional Canonical Metamodel Lookup**:
+   - Applications that generate no canonical metamodel classes (`Entity_`) can skip their costly class loader lookup with `-Declipselink-full-dynamic.canonical-metamodel=false`. The lookup stays enabled by default.
+
 ---
 
 ## 📦 Project Structure
 
 ```
 eclipselink-full-dynamic/
-├── pom.xml                                  # Standalone Maven POM (org.eclipselink-full-dynamic:4.0.9)
+├── pom.xml                                  # Standalone Maven POM (org.eclipselink-full-dynamic:5.0.2.1)
 ├── src/
-│   ├── main/java/org/eclipse/persistence/   # Core patched EclipseLink sources (18 classes)
+│   ├── main/java/org/eclipse/persistence/   # Core patched EclipseLink sources (19 classes)
 │   │   ├── config/                          # PersistenceUnitProperties
 │   │   ├── descriptors/                     # ClassDescriptor, InheritancePolicy
 │   │   ├── dynamic/                         # DynamicClassWriter, DynamicTypeBuilder
 │   │   ├── internal/dynamic/                # DynamicEntityImpl, DynamicTypeImpl, PropertiesPolicy
 │   │   ├── internal/helper/                 # WriteLockManager
+│   │   ├── internal/sessions/               # UnitOfWorkImpl
 │   │   ├── internal/jpa/                    # EntityManagerSetupImpl, MetadataProcessor, ClassWeaver
 │   │   ├── jpa/dynamic/                     # DynamicIdentityPolicy
 │   │   ├── mappings/converters/             # EnumTypeConverter
@@ -62,7 +70,7 @@ eclipselink-full-dynamic/
 │           ├── DynamicTestHelper.java       # Test EMF manager (in-memory H2 database)
 │           ├── DynamicEmployeeEntityComparator.java
 │           ├── QuerySQLTracker.java         # SQL statement tracker & execution counter
-│           ├── AllTests.java                # Global test suite (186 unit tests)
+│           ├── AllTests.java                # Global dynamic test suite (excludes patch/)
 │           ├── simple/                      # Fundamental dynamic tests (CRUD, composite keys, JPQL)
 │           │   ├── SimpleTypeTestSuite.java
 │           │   ├── SimpleTypeCompositeKeyTestSuite.java
@@ -84,9 +92,10 @@ eclipselink-full-dynamic/
 │           │   └── XmlDynamicPersistenceTestSuite.java
 │           ├── criteria/                    # JPA Criteria API on Dynamic Metamodels
 │           │   └── DynamicCriteriaTestSuite.java
-│           └── polymorphic/                 # Semi-dynamic Polymorphic relationships
-│               ├── StaticProject.java       # Static entity implementing DynamicEntity
-│               └── PolymorphicSemiDynamicTestSuite.java
+│           ├── polymorphic/                 # Semi-dynamic Polymorphic relationships
+│           │   ├── StaticProject.java       # Static entity implementing DynamicEntity
+│           │   └── PolymorphicSemiDynamicTestSuite.java
+│           └── patch/                       # Regression tests of the commit and metamodel patches
 ```
 
 ---
@@ -211,7 +220,7 @@ commentBuilder.addMapping(voto);
 - Java 17+
 - Apache Maven 3.8+
 
-### Run the full unit test suite (186 tests):
+### Run the full unit test suite (192 tests):
 ```bash
 mvn test
 ```
@@ -222,8 +231,8 @@ mvn clean package
 ```
 
 The output artifacts will be created in `target/`:
-- `target/eclipselink-full-dynamic-4.0.9.jar` (standalone shaded Uber-JAR)
-- `target/eclipselink-full-dynamic-4.0.9-sources.jar` (shaded sources)
+- `target/eclipselink-full-dynamic-5.0.2.jar` (standalone shaded Uber-JAR)
+- `target/eclipselink-full-dynamic-5.0.2-sources.jar` (shaded sources)
 - `target/sources-eclipselink-full-dynamic/` (unpacked source directory for IDE / analysis)
 
 ---

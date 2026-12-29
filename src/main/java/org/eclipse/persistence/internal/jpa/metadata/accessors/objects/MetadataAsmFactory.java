@@ -1,6 +1,7 @@
 /*
- * Copyright (c) 1998, 2024 Oracle and/or its affiliates. All rights reserved.
- * Copyright (c) 1998, 2018 Hans Harz, Andrew Rustleund, IBM Corporation. All rights reserved.
+ * Copyright (c) 2026 Contributors to the Eclipse Foundation. All rights reserved.
+ * Copyright (c) 1998, 2025 Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 1998, 2024 Hans Harz, Andrew Rustleund, IBM Corporation. All rights reserved.
  *
  * This program and the accompanying materials are made available under the
  * terms of the Eclipse Public License v. 2.0 which is available at
@@ -41,10 +42,10 @@ import org.eclipse.persistence.asm.Attribute;
 import org.eclipse.persistence.asm.ClassReader;
 import org.eclipse.persistence.asm.EclipseLinkClassVisitor;
 import org.eclipse.persistence.asm.EclipseLinkFieldVisitor;
-import org.eclipse.persistence.asm.EclipseLinkClassReader;
 import org.eclipse.persistence.asm.FieldVisitor;
 import org.eclipse.persistence.asm.EclipseLinkMethodVisitor;
 import org.eclipse.persistence.asm.MethodVisitor;
+import org.eclipse.persistence.asm.Opcodes;
 import org.eclipse.persistence.asm.Type;
 import org.eclipse.persistence.internal.helper.Helper;
 import org.eclipse.persistence.internal.jpa.metadata.MetadataDescriptor;
@@ -96,8 +97,11 @@ public class MetadataAsmFactory extends MetadataFactory {
         try {
             stream = readResource(resourceString);
 //code added {eclipselink-full-dynamic patch}
+            // No class file (a dynamic class): use a virtual metadata class. EclipseLink 5 logs the
+            // IllegalArgumentException path as SEVERE with a stack trace, so do not go through it.
             if (stream == null){
-                throw new IllegalArgumentException();
+                addMetadataClass(getVirtualMetadataClass(className));
+                return;
             }
 //end code added {eclipselink-full-dynamic patch}
             if (markSupported = stream.markSupported()) {
@@ -110,51 +114,13 @@ public class MetadataAsmFactory extends MetadataFactory {
         } catch (IllegalArgumentException iae) {
             // class was probably compiled with some newer than officially
             // supported and tested JDK
-            // in such case log a warning and try to re-read the class
-            // without class version check
-            if (stream != null) {
-                if (markSupported) {
-                    try {
-                        stream.reset();
-                    } catch (IOException e) {
-                        try {
-                            stream.close();
-                        } catch (IOException ex) {
-                            //ignore
-                        }
-                        stream = readResource(resourceString);
-                    }
-                } else {
-                    try {
-                        stream.close();
-                    } catch (IOException ex) {
-                        //ignore
-                    }
-                    stream = readResource(resourceString);
-                }
-                try {
-                    //Second argument checkClassVersion=false means, that EclipseLink ASM implementation is used
-                    //as checkClassVersion is not visible by public constructor
-                    ClassReader reader = ASMFactory.createClassReader(stream, false);
-                    Attribute[] attributes = new Attribute[0];
-                    reader.accept(visitor, attributes, ClassReader.SKIP_CODE | ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
-                } catch (Exception e) {
-                    SessionLog log = getLogger().getSession() != null
-                            ? getLogger().getSession().getSessionLog() : AbstractSessionLog.getLog();
-                    // our fall-back failed, this is severe
-                    if (log.shouldLog(SessionLog.SEVERE, SessionLog.METADATA)) {
-                        // Keep backwards compatibility in 4.x
-                        String sessionId = getLogger().getSession() != null ? getLogger().getSession().getSessionId() : null;
-                        SessionLogEntry entry = new SessionLogEntry(SessionLog.SEVERE, SessionLog.METADATA, sessionId, ExceptionLocalization.buildMessage("unsupported_classfile_version", new Object[] {className}), e);
-                        // New SessionLogEntry constructors do not accept Session, so it must be set
-                        entry.setSession(getLogger().getSession());
-                        log.log(entry);
-                    }
-                    addMetadataClass(getVirtualMetadataClass(className));
-                }
-            } else {
-                addMetadataClass(getVirtualMetadataClass(className));
+            // in such case log a error
+            SessionLog log = getLogger().getSession() != null ? getLogger().getSession().getSessionLog() : AbstractSessionLog.getLog();
+            if (log.shouldLog(SessionLog.SEVERE, SessionLog.METADATA)) {
+                String sessionId = getLogger().getSession() != null ? getLogger().getSession().getSessionId() : null;
+                log.log(new SessionLogEntry(SessionLog.SEVERE, SessionLog.METADATA, sessionId, ExceptionLocalization.buildMessage("unsupported_classfile_version", new Object[] {className, ASMFactory.JAVA_LATEST_VERSION}), iae));
             }
+            addMetadataClass(getVirtualMetadataClass(className));
         } catch (Exception exception) {
             addMetadataClass(getVirtualMetadataClass(className));
         } finally {
@@ -254,7 +220,7 @@ public class MetadataAsmFactory extends MetadataFactory {
 
     private InputStream readResource(String name) {
         if (PrivilegedAccessHelper.shouldUsePrivilegedAccess()) {
-            return AccessController.doPrivileged(new PrivilegedAction<InputStream>() {
+            return AccessController.doPrivileged(new PrivilegedAction<>() {
                 @Override
                 public InputStream run() {
                     return m_loader.getResourceAsStream(name);
@@ -263,6 +229,11 @@ public class MetadataAsmFactory extends MetadataFactory {
         } else {
             return m_loader.getResourceAsStream(name);
         }
+    }
+
+    @Override
+    public boolean isInterface(MetadataClass metadataClass) {
+        return (Opcodes.ACC_INTERFACE & metadataClass.getModifiers()) != 0;
     }
 
     /**
@@ -310,7 +281,7 @@ public class MetadataAsmFactory extends MetadataFactory {
         @Override
         public MethodVisitor visitMethod(int access, String name, String desc, String signature, String[] exceptions) {
             this.processedMemeber = true;
-            if (this.classMetadata.isLazy() || name.indexOf("init>") != -1) {
+            if (this.classMetadata.isLazy() || name.contains("init>")) {
                 return null;
             }
             return new MetadataMethodVisitor(this.classMetadata, access, name, signature, desc, exceptions);
@@ -450,7 +421,7 @@ public class MetadataAsmFactory extends MetadataFactory {
             super.setCustomAnnotationVisitor(this);
             this.annotation = annotation;
             this.attributeName = name;
-            this.values = new ArrayList<Object>();
+            this.values = new ArrayList<>();
         }
 
         @Override
@@ -620,7 +591,7 @@ public class MetadataAsmFactory extends MetadataFactory {
         if (desc == null) {
             return null;
         }
-        List<String> arguments = new ArrayList<String>();
+        List<String> arguments = new ArrayList<>();
         int index = 0;
         int length = desc.length();
         boolean isGenericTyped=false;
@@ -656,13 +627,11 @@ public class MetadataAsmFactory extends MetadataFactory {
                 } else if (next == '[') {
                     // Arrays.
                     int start = index;
-                    index++;
-                    next = chars[index];
                     // Nested arrays.
-                    while (next == '[') {
+                    do {
                         index++;
                         next = chars[index];
-                    }
+                    } while (next == '[');
                     if (PRIMITIVES.indexOf(next) == -1) {
                         while (next != ';') {
                             index++;
